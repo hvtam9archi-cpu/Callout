@@ -7,8 +7,11 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $assembly = Join-Path $PSScriptRoot 'AutoCAD\bin\x64\Release\net48\Callout.NativeTests.dll'
 $plugin = Join-Path $repositoryRoot 'Callout\bin\x64\Release\Callout.dll'
+$portabilityAssembly = Join-Path $PSScriptRoot 'Portability\bin\x64\Release\net48\Callout.PortabilityTests.dll'
 if (!(Test-Path -LiteralPath $assembly)) { throw 'Build Callout.NativeTests.csproj first.' }
-$testRoot = Join-Path $env:TEMP ('CalloutNative-' + [Guid]::NewGuid().ToString('N'))
+if (!(Test-Path -LiteralPath $portabilityAssembly)) { throw 'Build Callout.PortabilityTests.csproj first.' }
+$testId = [Guid]::NewGuid().ToString('N')
+$testRoot = Join-Path $env:TEMP ('CalloutNative-' + $testId)
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $script = Join-Path $testRoot 'run.scr'
 $lines = @(
@@ -38,7 +41,7 @@ try {
     $env:CALLOUT_TEST_OUTPUT = $testRoot
     $env:CALLOUT_EXPECTED_HASH = (Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash
     $arguments = @('/i', ('"' + $TemplatePath + '"'), '/s', ('"' + $script + '"'),
-        '/l', 'en-US', '/isolate', 'CalloutRegression', ('"' + (Join-Path $testRoot 'profile') + '"'), '/readonly')
+        '/l', 'en-US', '/isolate', ('CalloutRegression-' + $testId), ('"' + (Join-Path $testRoot 'profile') + '"'), '/readonly')
     $process = Start-Process -FilePath $CoreConsolePath -ArgumentList $arguments -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $testRoot 'console.log') -RedirectStandardError (Join-Path $testRoot 'console.err')
     Write-Output "AutoCAD test logs: $testRoot"
@@ -56,6 +59,40 @@ try {
     $leaderText = Get-Content -LiteralPath $leaderResult -Raw
     Write-Output $leaderText
     if (!$leaderText.StartsWith('PASS:')) { throw "Native leader regression failed. See $leaderResult" }
+    Get-Content -LiteralPath (Join-Path $testRoot 'incremental-leaders.txt')
+
+    # A fresh process and a separate assembly with no Callout reference are
+    # essential: side databases in the first process still have the plugin loaded.
+    $noPluginScript = Join-Path $testRoot 'no-plugin.scr'
+    Set-Content -LiteralPath $noPluginScript -Encoding ascii -Value @(
+        '(setvar "APPAUTOLOAD" 0)',
+        '(setq ctTestSecureLoad (getvar "SECURELOAD"))',
+        '(setvar "SECURELOAD" 0)',
+        '_.NETLOAD',
+        ('"' + $portabilityAssembly.Replace('\', '/') + '"'),
+        '(setvar "SECURELOAD" ctTestSecureLoad)',
+        '_.REGENALL',
+        '_.ZOOM',
+        '_E',
+        'CTNOPLUGINTEST',
+        '_.QUIT',
+        '_N',
+        ''
+    )
+    $portableDrawing = Join-Path $testRoot 'portable-callout.dwg'
+    $noPluginArguments = @('/i', ('"' + $portableDrawing + '"'), '/s', ('"' + $noPluginScript + '"'),
+        '/l', 'en-US', '/isolate', ('CalloutNoPlugin-' + $testId), ('"' + (Join-Path $testRoot 'no-plugin-profile') + '"'), '/readonly')
+    $noPluginProcess = Start-Process -FilePath $CoreConsolePath -ArgumentList $noPluginArguments -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $testRoot 'no-plugin-console.log') -RedirectStandardError (Join-Path $testRoot 'no-plugin-console.err')
+    if (!$noPluginProcess.WaitForExit(45000)) {
+        Stop-Process -Id $noPluginProcess.Id
+        throw "No-plugin Core Console timed out. See $testRoot"
+    }
+    $noPluginResult = Join-Path $testRoot 'no-plugin-result.txt'
+    if (!(Test-Path -LiteralPath $noPluginResult)) { throw "No-plugin tests did not run. See $testRoot" }
+    $noPluginText = Get-Content -LiteralPath $noPluginResult -Raw
+    Write-Output $noPluginText
+    if (!$noPluginText.StartsWith('PASS:')) { throw "No-plugin portability regression failed. See $noPluginResult" }
 }
 finally {
     $env:CALLOUT_TEST_OUTPUT = $previousOutput

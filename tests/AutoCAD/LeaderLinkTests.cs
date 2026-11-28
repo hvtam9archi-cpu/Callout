@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Diagnostics;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
@@ -15,6 +16,7 @@ namespace Callout.NativeTests
         private static readonly Type Links = typeof(CalloutCoreLogic).Assembly.GetType("Callout.Logic.CalloutLeaderLinks", true);
         private static readonly MethodInfo Attach = Links.GetMethod("Attach");
         private static readonly MethodInfo Synchronize = Links.GetMethod("Synchronize");
+        private static readonly MethodInfo SynchronizeChanged = Links.GetMethod("SynchronizeChanged");
         private static ObjectId _interactiveLeader;
         private static Point2d _originalStart;
         private static Point2d _originalEnd;
@@ -24,9 +26,11 @@ namespace Callout.NativeTests
 
         public static void RunSideDatabaseTests(string output)
         {
+            RunIncrementalTests(output);
             using (Database database = new Database(true, true))
             {
                 ObjectId leaderId = Create(database);
+                AssertLegacyUpgrade(database, leaderId);
                 Edit(database, leaderId, EditedStart, EditedEnd);
                 Sync(database);
                 AssertEnds(database, leaderId, EditedStart, EditedEnd);
@@ -75,6 +79,10 @@ namespace Callout.NativeTests
                     database.WblockCloneObjects(new ObjectIdCollection(new[] { leaderId }), destination.CurrentSpaceId,
                         mapping, DuplicateRecordCloning.Ignore, false);
                     ObjectId destinationId = mapping.Lookup(leaderId).Value;
+                    // Copying only a leader omits the independent marker
+                    // entities. With the plugin loaded, synchronization creates
+                    // its own pair; the no-plugin test selects the whole set.
+                    Sync(destination);
                     AssertEnds(destination, destinationId, EditedStart, EditedEnd);
                     Handle handle = destinationId.Handle;
                     string path = Path.Combine(output, "linked-leader.dwg");
@@ -129,7 +137,7 @@ namespace Callout.NativeTests
                 "PASS: native vertex-edit callbacks, Undo and Redo synchronize both endpoint markers.");
         }
 
-        private static ObjectId Create(Database database)
+        internal static ObjectId Create(Database database)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
@@ -165,6 +173,89 @@ namespace Callout.NativeTests
             {
                 Synchronize.Invoke(null, new object[] { database, transaction });
                 transaction.Commit();
+            }
+        }
+
+        private static void RunIncrementalTests(string output)
+        {
+            using (Database database = new Database(true, true))
+            {
+                ObjectId first = Create(database);
+                ObjectId second = Create(database);
+                ObjectId ordinary = ObjectId.Null;
+                using (Transaction transaction = database.TransactionManager.StartTransaction())
+                {
+                    BlockTableRecord space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
+                    for (int i = 0; i < 10000; i++)
+                    {
+                        var polyline = new Polyline(2);
+                        polyline.AddVertexAt(0, new Point2d(i, -100), 0, 0, 0);
+                        polyline.AddVertexAt(1, new Point2d(i, -90), 0, 0, 0);
+                        space.AppendEntity(polyline);
+                        transaction.AddNewlyCreatedDBObject(polyline, true);
+                        ordinary = polyline.ObjectId;
+                    }
+                    transaction.Commit();
+                }
+                ObjectId secondDot = DotIds(database, second)[0];
+                Point3d originalDot;
+                using (Transaction transaction = database.TransactionManager.StartTransaction())
+                    originalDot = ((Polyline)transaction.GetObject(secondDot, OpenMode.ForRead)).GetPoint3dAt(0);
+                Edit(database, first, EditedStart, EditedEnd);
+                Edit(database, second, EditedStart, EditedEnd);
+                var timer = Stopwatch.StartNew();
+                using (Transaction transaction = database.TransactionManager.StartTransaction())
+                {
+                    Check((int)SynchronizeChanged.Invoke(null, new object[] { database, transaction, new[] { ordinary } }) == 0,
+                        "An unrelated polyline triggered leader synchronization.");
+                    Check((int)SynchronizeChanged.Invoke(null, new object[] { database, transaction, new[] { first, first, ObjectId.Null } }) == 1,
+                        "Changed leader IDs were not deduplicated.");
+                    Check(((Polyline)transaction.GetObject(secondDot, OpenMode.ForRead)).GetPoint3dAt(0).DistanceTo(originalDot) < 1e-6,
+                        "Incremental synchronization scanned an unrelated leader.");
+                    transaction.Commit();
+                }
+                timer.Stop();
+                AssertEnds(database, first, EditedStart, EditedEnd);
+                using (Transaction transaction = database.TransactionManager.StartTransaction())
+                {
+                    Check((int)SynchronizeChanged.Invoke(null, new object[] { database, transaction, new[] { secondDot } }) == 1,
+                        "A changed endpoint marker did not resolve its leader.");
+                    transaction.Commit();
+                }
+                AssertEnds(database, second, EditedStart, EditedEnd);
+                File.WriteAllText(Path.Combine(output, "incremental-leaders.txt"),
+                    "PASS: 10,000 unrelated polylines; only the changed leader/marker processed; " + timer.ElapsedMilliseconds + " ms.");
+            }
+        }
+
+        private static void AssertLegacyUpgrade(Database database, ObjectId leaderId)
+        {
+            using (Transaction transaction = database.TransactionManager.StartTransaction())
+            {
+                Polyline leader = (Polyline)transaction.GetObject(leaderId, OpenMode.ForRead);
+                DBDictionary dictionary = (DBDictionary)transaction.GetObject(leader.ExtensionDictionary, OpenMode.ForRead);
+                Xrecord record = (Xrecord)transaction.GetObject(dictionary.GetAt("TH_CALLOUT_LEADER_V1"), OpenMode.ForWrite);
+                using (ResultBuffer data = record.Data)
+                {
+                    TypedValue[] values = data.AsArray();
+                    values[1] = new TypedValue((int)DxfCode.HardPointerId, values[1].Value);
+                    values[2] = new TypedValue((int)DxfCode.HardPointerId, values[2].Value);
+                    using (var legacy = new ResultBuffer(values)) record.Data = legacy;
+                }
+                transaction.Commit();
+            }
+            Sync(database);
+            using (Transaction transaction = database.TransactionManager.StartTransaction())
+            {
+                Polyline leader = (Polyline)transaction.GetObject(leaderId, OpenMode.ForRead);
+                DBDictionary dictionary = (DBDictionary)transaction.GetObject(leader.ExtensionDictionary, OpenMode.ForRead);
+                Xrecord record = (Xrecord)transaction.GetObject(dictionary.GetAt("TH_CALLOUT_LEADER_V1"), OpenMode.ForRead);
+                using (ResultBuffer data = record.Data)
+                {
+                    TypedValue[] values = data.AsArray();
+                    Check(values[1].TypeCode == (int)DxfCode.SoftPointerId && values[2].TypeCode == (int)DxfCode.SoftPointerId,
+                        "Legacy hard marker references were not upgraded.");
+                }
             }
         }
 

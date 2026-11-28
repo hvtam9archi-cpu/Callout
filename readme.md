@@ -46,6 +46,18 @@ Chi tiết vẫn dùng chung định nghĩa block với nguồn. Chỉnh định
 
 Thiết lập `CT2` hiện được lưu trong bộ nhớ của phiên AutoCAD; khi khởi động phiên mới, cần chọn lại thiết lập. Liên kết `CT1` đã ghi vào DWG vẫn được giữ khi lưu/mở file.
 
+## Chuyển DWG sang máy không cài Callout
+
+Hình học được lưu bằng đối tượng AutoCAD chuẩn: block, XClip (`SpatialFilter`), polyline, attribute, chữ và dimension. Metadata liên kết là Xrecord trong DWG; không có custom entity, proxy do Callout tạo hoặc field cần bộ xử lý của plugin. Máy nhận không cần `Callout.dll` để mở, sửa bằng lệnh AutoCAD, lưu lại và copy toàn bộ chi tiết.
+
+Khi không nạp plugin, số tờ và vị trí đầu tròn giữ trạng thái đã lưu. Tự cập nhật số tờ/tỷ lệ theo khung và đầu tròn theo vertex cần Callout; có thể chỉnh các đối tượng bằng tay trên máy nhận. Các lệnh `CT`, `CT1`, `CTS`, `CT2`, `CTFIXCROP` chỉ có khi cài plugin.
+
+Khi copy sang DWG khác, chọn cả block chi tiết, viền, dimension, annotation, đường nối và hai đầu tròn. Các đầu tròn là đối tượng độc lập; copy riêng đường nối khi không có plugin không tự tạo đầu tròn mới.
+
+Liên kết đầu tròn mới dùng soft pointer để các đối tượng được clone đúng vào không gian bản vẽ đích. Bản mới vẫn đọc hard pointer của liên kết cũ và chuyển đổi khi đồng bộ trên layer không khóa. Với DWG cũ, mở bằng bản plugin mới rồi lưu trước khi bàn giao; mở khóa layer đường nối nếu cần chuyển đổi liên kết. Xref, ảnh và font của bản vẽ nguồn vẫn cần được mang theo bằng quy trình bàn giao bản vẽ thông thường.
+
+Bộ theo dõi chỉ quét liên kết khi gắn vào bản vẽ; sau đó xử lý polyline/đầu tròn vừa thay đổi, gộp các thay đổi trùng trong một lệnh. Khi không có thay đổi chờ xử lý, Idle thoát ngay; cập nhật lỗi không bị thử lại liên tục ở mỗi lần Idle. Các tối ưu này giảm công việc nền, không phải cam kết thời gian xử lý cho mọi kích thước DWG hoặc mọi cấu hình máy.
+
 ## Chỉnh polyline nối bằng tay
 
 Đường nối của `CT` gồm một polyline và hai polyline tròn được liên kết với vertex đầu/cuối:
@@ -125,6 +137,8 @@ Build plugin trước, sau đó build assembly kiểm thử riêng:
 ```powershell
 dotnet restore .\tests\AutoCAD\Callout.NativeTests.csproj
 dotnet build .\tests\AutoCAD\Callout.NativeTests.csproj -c Release -p:Platform=x64 --no-restore
+dotnet restore .\tests\Portability\Callout.PortabilityTests.csproj
+dotnet build .\tests\Portability\Callout.PortabilityTests.csproj -c Release -p:Platform=x64 --no-restore
 ```
 
 Chỉ định đường dẫn Core Console và template có trên máy. Ví dụ với thư mục cài AutoCAD 2021 mặc định:
@@ -145,8 +159,11 @@ Các ca kiểm thử native bao gồm:
 - Sửa vertex đầu/cuối, thêm vertex giữa và cập nhật hai đầu tròn.
 - Copy riêng đường nối, copy cả bộ đối tượng và WBLOCK sang database khác.
 - Lưu/mở liên kết đầu tròn, callback cập nhật sau lệnh và Undo/Redo.
+- Chuyển liên kết đầu tròn cũ từ hard pointer sang soft pointer.
+- Xử lý theo ID trên bản vẽ có 10.000 polyline thường; không đồng bộ đường nối không nằm trong tập thay đổi.
+- Mở DWG trong tiến trình Core Console riêng, chỉ nạp assembly kiểm thử không tham chiếu Callout và xác nhận `Callout.dll` không được nạp. Kiểm tra REGEN, hình học native, XClip, attribute, dimension, sửa bằng API AutoCAD, lưu/mở lại và WBLOCK toàn bộ chi tiết, bao gồm cả hai đầu tròn và tham chiếu ngược.
 
-Build và các ca Core Console đã được xác minh trên AutoCAD 2021. Preview khi kéo chuột, thao tác grip trực tiếp, các phiên bản host khác và block dynamic/annotative thực tế cần được kiểm tra trong giao diện AutoCAD với dữ liệu sử dụng.
+Các ca Core Console trước đây được xác minh trên AutoCAD 2021. Bộ kiểm thử mở rộng, gồm phiên không nạp Callout, đã chạy trên AutoCAD 2023. Preview khi kéo chuột, thao tác grip trực tiếp, in ấn, các phiên bản host khác và block dynamic/annotative thực tế cần được kiểm tra trong giao diện AutoCAD với dữ liệu sử dụng.
 
 ## Cấu trúc mã nguồn
 

@@ -20,6 +20,7 @@ namespace Callout.Services
         private static bool _isUpdating = false;
         private static readonly HashSet<Database> _pendingDatabases = new HashSet<Database>();
         private static readonly HashSet<Database> _pendingLeaderDatabases = new HashSet<Database>();
+        private static readonly Dictionary<Database, HashSet<ObjectId>> _changedLeaderIds = new Dictionary<Database, HashSet<ObjectId>>();
 
         public static void Initialize()
         {
@@ -70,6 +71,7 @@ namespace Callout.Services
             }
             _pendingDatabases.Clear();
             _pendingLeaderDatabases.Clear();
+            _changedLeaderIds.Clear();
             _initialized = false;
         }
 
@@ -101,6 +103,7 @@ namespace Callout.Services
                 DetachFromDocument(e.Document);
                 _pendingDatabases.Remove(e.Document.Database);
                 _pendingLeaderDatabases.Remove(e.Document.Database);
+                _changedLeaderIds.Remove(e.Document.Database);
             }
             catch (Exception ex)
             {
@@ -138,7 +141,15 @@ namespace Callout.Services
                 if (e.DBObject is Polyline)
                 {
                     Database leaderDatabase = sender as Database;
-                    if (leaderDatabase != null && !leaderDatabase.IsDisposed) _pendingLeaderDatabases.Add(leaderDatabase);
+                    if (leaderDatabase != null && !leaderDatabase.IsDisposed && !e.DBObject.ObjectId.IsNull)
+                    {
+                        if (!_changedLeaderIds.TryGetValue(leaderDatabase, out var ids))
+                        {
+                            ids = new HashSet<ObjectId>();
+                            _changedLeaderIds.Add(leaderDatabase, ids);
+                        }
+                        ids.Add(e.DBObject.ObjectId);
+                    }
                     return;
                 }
 
@@ -159,7 +170,7 @@ namespace Callout.Services
 
         private static void Application_Idle(object sender, EventArgs e)
         {
-            if (_isUpdating) return;
+            if (_isUpdating || (_pendingDatabases.Count == 0 && _pendingLeaderDatabases.Count == 0 && _changedLeaderIds.Count == 0)) return;
 
             try
             {
@@ -179,11 +190,9 @@ namespace Callout.Services
                 }
 
                 _isUpdating = true;
-                bool updateCompleted = false;
                 try
                 {
                     UpdateCalloutsPositional(doc);
-                    updateCompleted = true;
                 }
                 catch (Exception ex)
                 {
@@ -191,7 +200,9 @@ namespace Callout.Services
                 }
                 finally
                 {
-                    if (updateCompleted) _pendingDatabases.Remove(doc.Database);
+                    // A failed update must not retry on every Idle tick. A new
+                    // edit or explicit refresh can queue another attempt.
+                    _pendingDatabases.Remove(doc.Database);
                     _isUpdating = false;
                 }
             }
@@ -219,6 +230,8 @@ namespace Callout.Services
                     // original command's undo record. Do not start another
                     // write transaction after U/REDO and invalidate its redo chain.
                     _pendingLeaderDatabases.Remove(document.Database);
+                    _changedLeaderIds.Remove(document.Database);
+                    _pendingDatabases.Remove(document.Database);
                     return;
                 }
                 SynchronizePendingLeaders(document);
@@ -231,7 +244,10 @@ namespace Callout.Services
 
         private static void SynchronizePendingLeaders(Document document)
         {
-            if (_isUpdating || !_pendingLeaderDatabases.Contains(document.Database)) return;
+            Database database = document.Database;
+            bool fullScan = _pendingLeaderDatabases.Contains(database);
+            _changedLeaderIds.TryGetValue(database, out var changedIds);
+            if (_isUpdating || (!fullScan && (changedIds == null || changedIds.Count == 0))) return;
             _isUpdating = true;
             try
             {
@@ -240,7 +256,10 @@ namespace Callout.Services
                 using (DocumentLock documentLock = document.LockDocument())
                 using (Transaction transaction = document.Database.TransactionManager.StartTransaction())
                 {
-                    Callout.Logic.CalloutLeaderLinks.Synchronize(document.Database, transaction);
+                    // Scan existing links once when attaching a drawing. Edits
+                    // thereafter inspect only the changed polylines/markers.
+                    if (fullScan) Callout.Logic.CalloutLeaderLinks.Synchronize(database, transaction);
+                    else Callout.Logic.CalloutLeaderLinks.SynchronizeChanged(database, transaction, changedIds);
                     transaction.Commit();
                 }
             }
@@ -251,6 +270,7 @@ namespace Callout.Services
             finally
             {
                 _pendingLeaderDatabases.Remove(document.Database);
+                _changedLeaderIds.Remove(document.Database);
                 _isUpdating = false;
             }
         }

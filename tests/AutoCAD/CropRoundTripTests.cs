@@ -36,6 +36,7 @@ namespace Callout.NativeTests
                     Matrix3d.Mirroring(new Plane(Point3d.Origin, Vector3d.XAxis)), false);
                 RunCase(output, "legacy-repaired", Matrix3d.Identity, true);
                 LeaderLinkTests.RunSideDatabaseTests(output);
+                PortableDrawingFixture.Create(output);
                 File.WriteAllText(result, "PASS: four crop roundtrips; linked-leader vertex editing, independent COPY, WBLOCK and save/reopen.");
             }
             catch (System.Exception ex)
@@ -100,7 +101,7 @@ namespace Callout.NativeTests
             }
         }
 
-        private static ObjectId CreateClippedBlock(Database database, Matrix3d transform)
+        internal static ObjectId CreateClippedBlock(Database database, Matrix3d transform)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {

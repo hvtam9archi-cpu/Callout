@@ -16,8 +16,11 @@ namespace Callout.Logic
         {
             Write(transaction, leader, LeaderKey,
                 new TypedValue((int)DxfCode.Int16, (short)1),
-                new TypedValue((int)DxfCode.HardPointerId, startDot.ObjectId),
-                new TypedValue((int)DxfCode.HardPointerId, endDot.ObjectId),
+                // Markers are independent space entities, not owned children.
+                // Hard pointers can clone them as secondary objects before the
+                // primary selection, leaving them out of the destination space.
+                new TypedValue((int)DxfCode.SoftPointerId, startDot.ObjectId),
+                new TypedValue((int)DxfCode.SoftPointerId, endDot.ObjectId),
                 new TypedValue((int)DxfCode.Real, diameter));
             SetOwner(transaction, startDot, leader.ObjectId);
             SetOwner(transaction, endDot, leader.ObjectId);
@@ -40,20 +43,53 @@ namespace Callout.Logic
                 }
             }
 
+            SynchronizeLeaders(database, transaction, leaders);
+        }
+
+        public static int SynchronizeChanged(Database database, Transaction transaction, IEnumerable<ObjectId> changedIds)
+        {
+            var leaders = new HashSet<ObjectId>();
+            foreach (ObjectId id in changedIds)
+            {
+                if (!IsUsable(id, database)) continue;
+                Polyline polyline = transaction.GetObject(id, OpenMode.ForRead) as Polyline;
+                if (polyline == null) continue;
+                BlockTableRecord space = transaction.GetObject(polyline.OwnerId, OpenMode.ForRead) as BlockTableRecord;
+                if (space == null || !space.IsLayout) continue;
+                if (Read(transaction, polyline, LeaderKey) != null)
+                {
+                    leaders.Add(id);
+                    continue;
+                }
+
+                TypedValue[] owner = Read(transaction, polyline, OwnerKey);
+                if (owner != null && owner.Length == 2 && VersionMatches(owner) &&
+                    owner[1].TypeCode == (int)DxfCode.SoftPointerId && owner[1].Value is ObjectId leaderId &&
+                    IsUsable(leaderId, database)) leaders.Add(leaderId);
+            }
+            SynchronizeLeaders(database, transaction, leaders);
+            return leaders.Count;
+        }
+
+        private static void SynchronizeLeaders(Database database, Transaction transaction, IEnumerable<ObjectId> leaders)
+        {
             foreach (ObjectId id in leaders)
             {
-                Polyline leader = (Polyline)transaction.GetObject(id, OpenMode.ForRead);
+                if (!IsUsable(id, database)) continue;
+                Polyline leader = transaction.GetObject(id, OpenMode.ForRead) as Polyline;
+                if (leader == null) continue;
                 TypedValue[] data = Read(transaction, leader, LeaderKey);
                 if (leader.Closed || leader.NumberOfVertices < 2 || data == null || data.Length != 4 ||
-                    !VersionMatches(data) || data[1].TypeCode != (int)DxfCode.HardPointerId ||
-                    data[2].TypeCode != (int)DxfCode.HardPointerId || data[3].TypeCode != (int)DxfCode.Real ||
+                    !VersionMatches(data) || !IsMarkerPointer(data[1]) ||
+                    !IsMarkerPointer(data[2]) || data[3].TypeCode != (int)DxfCode.Real ||
                     !(data[1].Value is ObjectId startId) || !(data[2].Value is ObjectId endId) ||
                     !(data[3].Value is double diameter) || diameter <= 0 || double.IsNaN(diameter) || double.IsInfinity(diameter)) continue;
                 if (IsLocked(transaction, leader.LayerId)) continue;
 
                 Polyline startDot = UpdateDot(transaction, leader, startId, leader.GetPoint3dAt(0), diameter);
                 Polyline endDot = UpdateDot(transaction, leader, endId, leader.GetPoint3dAt(leader.NumberOfVertices - 1), diameter);
-                if (startDot.ObjectId != startId || endDot.ObjectId != endId)
+                if (startDot.ObjectId != startId || endDot.ObjectId != endId ||
+                    data[1].TypeCode != (int)DxfCode.SoftPointerId || data[2].TypeCode != (int)DxfCode.SoftPointerId)
                     Attach(transaction, leader, startDot, endDot, diameter);
             }
         }
@@ -143,6 +179,8 @@ namespace Callout.Logic
 
         private static bool VersionMatches(TypedValue[] values) => values.Length > 0 &&
             values[0].TypeCode == (int)DxfCode.Int16 && Equals(values[0].Value, (short)1);
+        private static bool IsMarkerPointer(TypedValue value) => value.TypeCode == (int)DxfCode.SoftPointerId ||
+            value.TypeCode == (int)DxfCode.HardPointerId;
         private static bool IsUsable(ObjectId id, Database database) => !id.IsNull && id.IsValid && !id.IsErased && id.Database == database;
         private static bool IsLocked(Transaction transaction, ObjectId layerId) =>
             ((LayerTableRecord)transaction.GetObject(layerId, OpenMode.ForRead)).IsLocked;
