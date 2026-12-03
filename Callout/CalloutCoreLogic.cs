@@ -21,8 +21,6 @@ namespace Callout.Logic
 
     public static class CalloutCoreLogic
     {
-        private const string FilterDictionaryName = "ACAD_FILTER";
-        private const string SpatialFilterName = "SPATIAL";
         private const double ClipPlanarityTolerance = 1.0e-6;
 
         private static Callout.UI.CalloutManagerWindow _managerWindow = null;
@@ -119,7 +117,7 @@ namespace Callout.Logic
                             BlockReference blockReference = transaction.GetObject(entityId, OpenMode.ForRead, false, true) as BlockReference;
                             if (blockReference == null) continue;
 
-                            if (EnsureSpatialFilterCloneable(transaction, blockReference, out bool changed))
+                            if (CalloutCropStorage.EnsureCloneable(transaction, blockReference, out bool changed))
                             {
                                 spatialFilterCount++;
                                 if (changed) repairedFilterCount++;
@@ -135,6 +133,7 @@ namespace Callout.Logic
             }
             catch (System.Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"[Callout - CTFIXCROP] {document.Name}: {ex}");
                 document.Editor.WriteMessage($"\n[Callout] Crop repair failed: {ex.Message}");
             }
         }
@@ -149,7 +148,7 @@ namespace Callout.Logic
             CalloutJig calloutJig = null;
 
             // NGUYÊN TẮC: Crash-proof Safety (Global try-catch tại Entry Point)
-            UndoHelper.Begin(document);
+            // Modal CT/CT1 commands already group their synchronous writes into one undo record.
             try
             {
                 // 1. NGẮT LIÊN KẾT VỚI TRANSACTION: HỏI UI NGAY TỪ ĐẦU
@@ -324,15 +323,16 @@ namespace Callout.Logic
                         sourceBubblePos = new Point3d(originalExtents.MaxPoint.X + (12.0 * sourceDimensionScale), originalExtents.MaxPoint.Y + (12.0 * sourceDimensionScale), 0);
                     }
 
-                    // 4. TRANSACTION ĐỢT 2: Deep-clone nội dung trực tiếp, gắn XClip và thêm annotations.
-                    using (DocumentLock docLock = document.LockDocument())
-                    using (Transaction transaction = database.TransactionManager.StartTransaction())
+                    ObjectId clonedBlockId = ObjectId.Null;
+                    ObjectId detailBoundaryId = ObjectId.Null;
+                    try
                     {
-                        ObjectId dimensionLayerId = CalloutHelpers.EnsureLayer(database, transaction, "ABC_A_Kichthuoc", Color.FromColorIndex(ColorMethod.ByAci, 8), "Continuous", LineWeight.LineWeight009);
-                        ObjectId clonedBlockId = DeepCloneBlockReference(database, sourceBlockId, database.CurrentSpaceId);
-
-                        BlockTableRecord currentSpace = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
+                        // Commit the new detail before XCLIP; native commands must not run with open DBObjects.
+                        using (DocumentLock docLock = document.LockDocument())
+                        using (Transaction transaction = database.TransactionManager.StartTransaction())
                         {
+                            clonedBlockId = DeepCloneBlockReference(database, sourceBlockId, database.CurrentSpaceId);
+                            BlockTableRecord currentSpace = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
                             BlockReference detailBlock = transaction.GetObject(clonedBlockId, OpenMode.ForWrite, false, true) as BlockReference;
                             Curve originalBoundaryCurve = transaction.GetObject(boundaryPolylineId, OpenMode.ForRead) as Curve;
                             if (detailBlock == null || originalBoundaryCurve == null)
@@ -352,7 +352,7 @@ namespace Callout.Logic
                                 currentSpace.AppendEntity(detailBoundary);
                                 transaction.AddNewlyCreatedDBObject(detailBoundary, true);
                                 boundaryAdded = true;
-                                ApplyXClip(transaction, detailBlock, detailBoundary);
+                                detailBoundaryId = detailBoundary.ObjectId;
                             }
                             finally
                             {
@@ -360,6 +360,21 @@ namespace Callout.Logic
                                 {
                                     detailBoundary.Dispose();
                                 }
+                            }
+                            transaction.Commit();
+                        }
+
+                        ApplyXClip(document, clonedBlockId, detailBoundaryId);
+
+                        using (DocumentLock docLock = document.LockDocument())
+                        using (Transaction transaction = database.TransactionManager.StartTransaction())
+                        {
+                            ObjectId dimensionLayerId = CalloutHelpers.EnsureLayer(database, transaction, "ABC_A_Kichthuoc", Color.FromColorIndex(ColorMethod.ByAci, 8), "Continuous", LineWeight.LineWeight009);
+                            BlockTableRecord currentSpace = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
+                            Curve originalBoundaryCurve = transaction.GetObject(boundaryPolylineId, OpenMode.ForRead) as Curve;
+                            if (originalBoundaryCurve == null)
+                            {
+                                throw new InvalidOperationException("Không thể mở khung trích để tạo chú thích.");
                             }
 
                             if (!isFarCallout)
@@ -519,11 +534,28 @@ namespace Callout.Logic
                                     }
                                 }
                             }
+                            transaction.Commit();
                         }
-                        transaction.Commit();
+                    }
+                    catch (System.Exception extractionException)
+                    {
+                        try
+                        {
+                            RemoveIncompleteDetail(document, clonedBlockId, detailBoundaryId);
+                        }
+                        catch (System.Exception cleanupException)
+                        {
+                            throw new AggregateException("Không thể dọn sạch chi tiết tạo dở. Hãy Undo lệnh trích.",
+                                extractionException, cleanupException);
+                        }
+                        throw;
                     }
 
                 }
+            }
+            catch (Autodesk.AutoCAD.Runtime.Exception ex) when (ex.ErrorStatus == ErrorStatus.UserBreak)
+            {
+                editor.WriteMessage("\nĐã hủy trích chi tiết.");
             }
             catch (InvalidOperationException ex)
             {
@@ -532,8 +564,8 @@ namespace Callout.Logic
             }
             catch (System.Exception ex)
             {
-                // NGUYÊN TẮC: Ghi lỗi trực quan, triệt để thay vì im lặng
-                editor.WriteMessage($"\n[ERROR Lỗi Hệ Thống]: {ex.Message}\nStackTrace: {ex.StackTrace}");
+                System.Diagnostics.Debug.WriteLine($"[Callout] Extraction failed in {document.Name}: {ex}");
+                editor.WriteMessage($"\n[Callout] Không thể tạo chi tiết: {ex.Message}");
             }
             finally
             {
@@ -541,7 +573,6 @@ namespace Callout.Logic
                 {
                     calloutJig.Dispose();
                 }
-                UndoHelper.End(document);
             }
         }
 
@@ -1364,138 +1395,75 @@ namespace Callout.Logic
             }
         }
 
-        private static bool EnsureSpatialFilterCloneable(Transaction transaction, BlockReference blockReference, out bool changed)
+        private static void ApplyXClip(Document document, ObjectId detailBlockId, ObjectId detailBoundaryId)
         {
-            changed = false;
-            if (blockReference.ExtensionDictionary.IsNull) return false;
-
-            DBDictionary extensionDictionary = transaction.GetObject(
-                blockReference.ExtensionDictionary,
-                OpenMode.ForRead,
-                false,
-                true) as DBDictionary;
-            if (extensionDictionary == null || !extensionDictionary.Contains(FilterDictionaryName)) return false;
-
-            DBDictionary filterDictionary = transaction.GetObject(
-                extensionDictionary.GetAt(FilterDictionaryName),
-                OpenMode.ForRead,
-                false,
-                true) as DBDictionary;
-            if (filterDictionary == null || !filterDictionary.Contains(SpatialFilterName)) return false;
-
-            ObjectId spatialFilterId = filterDictionary.GetAt(SpatialFilterName);
-            if (!(transaction.GetObject(spatialFilterId, OpenMode.ForRead, false, true) is SpatialFilter)) return false;
-
-            if (!extensionDictionary.TreatElementsAsHard)
+            if (document == null) throw new ArgumentNullException(nameof(document));
+            Database database = document.Database;
+            if (Application.DocumentManager.MdiActiveDocument != document)
             {
-                if (!extensionDictionary.IsWriteEnabled) extensionDictionary.UpgradeOpen();
-                extensionDictionary.TreatElementsAsHard = true;
-                changed = true;
+                throw new InvalidOperationException("Bản vẽ tạo chi tiết không còn là bản vẽ hiện hành.");
+            }
+            if (detailBlockId.IsNull || !detailBlockId.IsValid || detailBlockId.IsErased || detailBlockId.Database != database ||
+                detailBoundaryId.IsNull || !detailBoundaryId.IsValid || detailBoundaryId.IsErased || detailBoundaryId.Database != database)
+            {
+                throw new InvalidOperationException("Block hoặc khung XClip không hợp lệ trong bản vẽ hiện hành.");
             }
 
-            if (!filterDictionary.TreatElementsAsHard)
+            bool hasBoundary;
+            using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
-                if (!filterDictionary.IsWriteEnabled) filterDictionary.UpgradeOpen();
-                filterDictionary.TreatElementsAsHard = true;
-                changed = true;
+                var block = transaction.GetObject(detailBlockId, OpenMode.ForRead, false, true) as BlockReference;
+                var boundary = transaction.GetObject(detailBoundaryId, OpenMode.ForRead, false, true) as Polyline;
+                if (block == null || boundary == null || !boundary.Closed ||
+                    !TryGetPlanarElevation(boundary, block.BlockTransform.Inverse(), out _))
+                {
+                    throw new InvalidOperationException("Khung XClip phải là polyline khép kín, đồng phẳng trong hệ tọa độ block.");
+                }
+                ObjectId filterId = CalloutCropStorage.GetSpatialFilterId(transaction, block);
+                var filter = filterId.IsNull ? null : transaction.GetObject(filterId, OpenMode.ForRead) as SpatialFilter;
+                hasBoundary = filter != null && filter.Definition.GetPoints().Count >= 2;
+                transaction.Commit();
             }
 
-            changed = CalloutCropStorage.EnsureReferences(transaction, extensionDictionary,
-                filterDictionary.ObjectId, spatialFilterId) || changed;
-            return true;
+            // The managed/native definition setters can leave an invalid editor boundary.
+            // XCLIP creates AutoCAD's own boundary synchronously, with no transaction or DBObject held open.
+            if (hasBoundary)
+                document.Editor.Command("_.XCLIP", detailBlockId, "", "_New", "_Yes", "_Select", detailBoundaryId);
+            else
+                document.Editor.Command("_.XCLIP", detailBlockId, "", "_New", "_Select", detailBoundaryId);
+
+            using (DocumentLock documentLock = document.LockDocument())
+            using (Transaction transaction = database.TransactionManager.StartTransaction())
+            {
+                var block = (BlockReference)transaction.GetObject(detailBlockId, OpenMode.ForRead, false, true);
+                ObjectId filterId = CalloutCropStorage.GetSpatialFilterId(transaction, block);
+                var filter = filterId.IsNull ? null : transaction.GetObject(filterId, OpenMode.ForRead) as SpatialFilter;
+                if (filter == null || !filter.Definition.Enabled || filter.Definition.GetPoints().Count < 2)
+                {
+                    throw new InvalidOperationException("AutoCAD không tạo được đường bao XClip cho chi tiết.");
+                }
+                if (filter.Inverted)
+                {
+                    filter.UpgradeOpen();
+                    filter.Inverted = false;
+                }
+                CalloutCropStorage.EnsureCloneable(transaction, block, out _);
+                transaction.Commit();
+            }
         }
 
-        private static void ApplyXClip(Transaction transaction, BlockReference blockReference, Curve boundaryCurve)
+        private static void RemoveIncompleteDetail(Document document, params ObjectId[] entityIds)
         {
-            if (blockReference.ExtensionDictionary.IsNull)
+            using (DocumentLock documentLock = document.LockDocument())
+            using (Transaction transaction = document.Database.TransactionManager.StartTransaction())
             {
-                blockReference.CreateExtensionDictionary();
-            }
-
-            DBDictionary extensionDictionary = transaction.GetObject(
-                blockReference.ExtensionDictionary,
-                OpenMode.ForWrite,
-                false,
-                true) as DBDictionary;
-            if (extensionDictionary == null)
-            {
-                throw new InvalidOperationException("Không thể mở extension dictionary của block chi tiết.");
-            }
-
-            extensionDictionary.TreatElementsAsHard = true;
-
-            DBDictionary filterDictionary;
-            if (extensionDictionary.Contains(FilterDictionaryName))
-            {
-                filterDictionary = transaction.GetObject(
-                    extensionDictionary.GetAt(FilterDictionaryName),
-                    OpenMode.ForWrite,
-                    false,
-                    true) as DBDictionary;
-                if (filterDictionary == null)
+                foreach (ObjectId id in entityIds)
                 {
-                    throw new InvalidOperationException("ACAD_FILTER của block chi tiết không phải dictionary hợp lệ.");
+                    if (id.IsNull || !id.IsValid || id.IsErased || id.Database != document.Database) continue;
+                    var entity = transaction.GetObject(id, OpenMode.ForWrite, false, true) as Entity;
+                    if (entity != null) entity.Erase();
                 }
-            }
-            else
-            {
-                DBDictionary newFilterDictionary = new DBDictionary { TreatElementsAsHard = true };
-                try
-                {
-                    extensionDictionary.SetAt(FilterDictionaryName, newFilterDictionary);
-                    transaction.AddNewlyCreatedDBObject(newFilterDictionary, true);
-                    filterDictionary = newFilterDictionary;
-                    newFilterDictionary = null;
-                }
-                finally
-                {
-                    if (newFilterDictionary != null && !newFilterDictionary.IsDisposed)
-                    {
-                        newFilterDictionary.Dispose();
-                    }
-                }
-            }
-
-            filterDictionary.TreatElementsAsHard = true;
-            if (filterDictionary.Contains(SpatialFilterName))
-            {
-                ObjectId previousFilterId = filterDictionary.GetAt(SpatialFilterName);
-                filterDictionary.Remove(SpatialFilterName);
-                transaction.GetObject(previousFilterId, OpenMode.ForWrite, false, true).Erase();
-            }
-
-            Matrix3d worldToBlockMatrix = blockReference.BlockTransform.Inverse();
-            List<Point3d> samplePoints = CreateBoundarySamplePoints(boundaryCurve, worldToBlockMatrix);
-            if (!TryGetPlanarElevation(samplePoints, out double clipElevation))
-            {
-                throw new InvalidOperationException("Khung XClip không đồng phẳng trong hệ tọa độ block.");
-            }
-
-            Point2dCollection points = CreateClipBoundaryPoints(samplePoints);
-            SpatialFilterDefinition spatialFilterDefinition = new SpatialFilterDefinition(
-                points,
-                Vector3d.ZAxis,
-                clipElevation,
-                0.0,
-                0.0,
-                true);
-
-            SpatialFilter spatialFilter = new SpatialFilter { Definition = spatialFilterDefinition };
-            try
-            {
-                filterDictionary.SetAt(SpatialFilterName, spatialFilter);
-                transaction.AddNewlyCreatedDBObject(spatialFilter, true);
-                ObjectId spatialFilterId = spatialFilter.ObjectId;
-                spatialFilter = null;
-                CalloutCropStorage.EnsureReferences(transaction, extensionDictionary,
-                    filterDictionary.ObjectId, spatialFilterId);
-            }
-            finally
-            {
-                if (spatialFilter != null && !spatialFilter.IsDisposed)
-                {
-                    spatialFilter.Dispose();
-                }
+                transaction.Commit();
             }
         }
     }

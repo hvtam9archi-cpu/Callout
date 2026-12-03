@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.DatabaseServices.Filters;
 using Autodesk.AutoCAD.Geometry;
 using Application = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
@@ -21,6 +22,8 @@ namespace Callout.Services
         private static readonly HashSet<Database> _pendingDatabases = new HashSet<Database>();
         private static readonly HashSet<Database> _pendingLeaderDatabases = new HashSet<Database>();
         private static readonly Dictionary<Database, HashSet<ObjectId>> _changedLeaderIds = new Dictionary<Database, HashSet<ObjectId>>();
+        private static readonly HashSet<Database> _pendingCropDatabases = new HashSet<Database>();
+        private static readonly Dictionary<Database, HashSet<ObjectId>> _changedCropIds = new Dictionary<Database, HashSet<ObjectId>>();
 
         public static void Initialize()
         {
@@ -72,6 +75,8 @@ namespace Callout.Services
             _pendingDatabases.Clear();
             _pendingLeaderDatabases.Clear();
             _changedLeaderIds.Clear();
+            _pendingCropDatabases.Clear();
+            _changedCropIds.Clear();
             _initialized = false;
         }
 
@@ -104,6 +109,8 @@ namespace Callout.Services
                 _pendingDatabases.Remove(e.Document.Database);
                 _pendingLeaderDatabases.Remove(e.Document.Database);
                 _changedLeaderIds.Remove(e.Document.Database);
+                _pendingCropDatabases.Remove(e.Document.Database);
+                _changedCropIds.Remove(e.Document.Database);
             }
             catch (Exception ex)
             {
@@ -120,6 +127,7 @@ namespace Callout.Services
             doc.CommandCancelled += Document_CommandFinished;
             doc.CommandFailed += Document_CommandFinished;
             _pendingLeaderDatabases.Add(doc.Database);
+            _pendingCropDatabases.Add(doc.Database);
         }
 
         private static void DetachFromDocument(Document doc)
@@ -137,6 +145,21 @@ namespace Callout.Services
             try
             {
                 if (_isUpdating) return;
+
+                if (e.DBObject is BlockReference || e.DBObject is SpatialFilter || e.DBObject is DBDictionary)
+                {
+                    Database cropDatabase = sender as Database;
+                    ObjectId id = e.DBObject.ObjectId;
+                    if (cropDatabase != null && !cropDatabase.IsDisposed && !id.IsNull)
+                    {
+                        if (!_changedCropIds.TryGetValue(cropDatabase, out var ids))
+                        {
+                            ids = new HashSet<ObjectId>();
+                            _changedCropIds.Add(cropDatabase, ids);
+                        }
+                        ids.Add(id);
+                    }
+                }
 
                 if (e.DBObject is Polyline)
                 {
@@ -170,7 +193,8 @@ namespace Callout.Services
 
         private static void Application_Idle(object sender, EventArgs e)
         {
-            if (_isUpdating || (_pendingDatabases.Count == 0 && _pendingLeaderDatabases.Count == 0 && _changedLeaderIds.Count == 0)) return;
+            if (_isUpdating || (_pendingDatabases.Count == 0 && _pendingLeaderDatabases.Count == 0 && _changedLeaderIds.Count == 0 &&
+                _pendingCropDatabases.Count == 0 && _changedCropIds.Count == 0)) return;
 
             try
             {
@@ -180,7 +204,7 @@ namespace Callout.Services
                     return;
                 }
 
-                SynchronizePendingLeaders(doc);
+                SynchronizePendingObjects(doc);
                 if (!_pendingDatabases.Contains(doc.Database)) return;
 
                 if (string.IsNullOrEmpty(CalloutConfig.TitleBlockName) || string.IsNullOrEmpty(CalloutConfig.SheetNumberTag))
@@ -232,22 +256,27 @@ namespace Callout.Services
                     _pendingLeaderDatabases.Remove(document.Database);
                     _changedLeaderIds.Remove(document.Database);
                     _pendingDatabases.Remove(document.Database);
+                    _pendingCropDatabases.Remove(document.Database);
+                    _changedCropIds.Remove(document.Database);
                     return;
                 }
-                SynchronizePendingLeaders(document);
+                SynchronizePendingObjects(document);
             }
             catch (Exception ex)
             {
-                WriteError("Leader command completed", ex);
+                WriteError("Command completed", ex);
             }
         }
 
-        private static void SynchronizePendingLeaders(Document document)
+        private static void SynchronizePendingObjects(Document document)
         {
             Database database = document.Database;
             bool fullScan = _pendingLeaderDatabases.Contains(database);
             _changedLeaderIds.TryGetValue(database, out var changedIds);
-            if (_isUpdating || (!fullScan && (changedIds == null || changedIds.Count == 0))) return;
+            bool fullCropScan = _pendingCropDatabases.Contains(database);
+            _changedCropIds.TryGetValue(database, out var changedCropIds);
+            if (_isUpdating || (!fullScan && (changedIds == null || changedIds.Count == 0) &&
+                !fullCropScan && (changedCropIds == null || changedCropIds.Count == 0))) return;
             _isUpdating = true;
             try
             {
@@ -259,18 +288,23 @@ namespace Callout.Services
                     // Scan existing links once when attaching a drawing. Edits
                     // thereafter inspect only the changed polylines/markers.
                     if (fullScan) Callout.Logic.CalloutLeaderLinks.Synchronize(database, transaction);
-                    else Callout.Logic.CalloutLeaderLinks.SynchronizeChanged(database, transaction, changedIds);
+                    else if (changedIds != null && changedIds.Count != 0)
+                        Callout.Logic.CalloutLeaderLinks.SynchronizeChanged(database, transaction, changedIds);
+                    if (fullCropScan || (changedCropIds != null && changedCropIds.Count != 0))
+                        Callout.Logic.CalloutCropStorage.Synchronize(database, transaction, fullCropScan ? null : changedCropIds);
                     transaction.Commit();
                 }
             }
             catch (Exception ex)
             {
-                WriteError("Synchronize leader endpoints", ex);
+                WriteError("Synchronize leaders and crop references", ex);
             }
             finally
             {
                 _pendingLeaderDatabases.Remove(document.Database);
                 _changedLeaderIds.Remove(document.Database);
+                _pendingCropDatabases.Remove(document.Database);
+                _changedCropIds.Remove(document.Database);
                 _isUpdating = false;
             }
         }
@@ -353,8 +387,9 @@ namespace Callout.Services
         {
             try
             {
-                Application.DocumentManager.MdiActiveDocument?.Editor
-                    .WriteMessage($"\n[Callout Watcher - {operation}] {exception.Message}");
+                Document document = Application.DocumentManager.MdiActiveDocument;
+                System.Diagnostics.Debug.WriteLine($"[Callout Watcher - {operation}] {document?.Name}: {exception}");
+                document?.Editor.WriteMessage($"\n[Callout Watcher - {operation}] {exception.Message}");
             }
             catch (Exception fallbackException)
             {

@@ -13,6 +13,8 @@ if (!(Test-Path -LiteralPath $portabilityAssembly)) { throw 'Build Callout.Porta
 $testId = [Guid]::NewGuid().ToString('N')
 $testRoot = Join-Path $env:TEMP ('CalloutNative-' + $testId)
 New-Item -ItemType Directory -Path $testRoot | Out-Null
+$testInput = Join-Path $testRoot ('input' + [IO.Path]::GetExtension($TemplatePath))
+Copy-Item -LiteralPath $TemplatePath -Destination $testInput
 $script = Join-Path $testRoot 'run.scr'
 $lines = @(
     '(setq ctTestSecureLoad (getvar "SECURELOAD"))',
@@ -21,6 +23,47 @@ $lines = @(
     ('"' + $assembly.Replace('\', '/') + '"'),
     '(setvar "SECURELOAD" ctTestSecureLoad)',
     'CTNATIVEREGRESSION',
+    'CTCROPSETUP',
+    'CTCROPCHECK',
+    'CTCROPDEPTH',
+    'CTCROPCHECKINVERTED',
+    'CTCROPREAPPLY',
+    'CTCROPCHECK',
+    '_.U',
+    '_.REDO',
+    'CTCROPCHECK',
+    'CTCROPREPLACE',
+    'CTCROPCHECK',
+    'CTCROPDELETE',
+    'CTCROPCHECKDELETED',
+    '_.U',
+    '_.REDO',
+    'CTCROPCHECKDELETED',
+    '_.U',
+    'CTCROPCHECK',
+    'CTCROPBEFOREEXTRACT',
+    'CT',
+    '(cttestsource)',
+    '(cttestboundary)',
+    '220,160,0',
+    '1',
+    'CTCROPCAPTUREEXTRACT',
+    '_.U',
+    'CTCROPCHECKEXTRACTUNDO',
+    '_.REDO',
+    'CTCROPCHECKEXTRACT',
+    'CTCROPBEFOREEXTRACT',
+    'CT1',
+    '(cttestsource)',
+    '(cttestboundary)',
+    '420,160,0',
+    '1',
+    'CTCROPCAPTUREEXTRACT',
+    '_.U',
+    'CTCROPCHECKEXTRACTUNDO',
+    '_.REDO',
+    'CTCROPCHECKEXTRACT',
+    'CTCROPFINISH',
     'CTLEADERSETUP',
     'CTLEADEREDIT',
     'CTLEADERCHECKEDIT',
@@ -40,7 +83,7 @@ $previousHash = $env:CALLOUT_EXPECTED_HASH
 try {
     $env:CALLOUT_TEST_OUTPUT = $testRoot
     $env:CALLOUT_EXPECTED_HASH = (Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash
-    $arguments = @('/i', ('"' + $TemplatePath + '"'), '/s', ('"' + $script + '"'),
+    $arguments = @('/i', ('"' + $testInput + '"'), '/s', ('"' + $script + '"'),
         '/l', 'en-US', '/isolate', ('CalloutRegression-' + $testId), ('"' + (Join-Path $testRoot 'profile') + '"'), '/readonly')
     $process = Start-Process -FilePath $CoreConsolePath -ArgumentList $arguments -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $testRoot 'console.log') -RedirectStandardError (Join-Path $testRoot 'console.err')
@@ -54,6 +97,11 @@ try {
     $text = Get-Content -LiteralPath $result -Raw
     Write-Output $text
     if (!$text.StartsWith('PASS:')) { throw "Native crop regression failed. See $result" }
+    $cropWatcherResult = Join-Path $testRoot 'crop-watcher.txt'
+    if (!(Test-Path -LiteralPath $cropWatcherResult)) { throw 'Crop watcher tests did not run.' }
+    $cropWatcherText = Get-Content -LiteralPath $cropWatcherResult -Raw
+    Write-Output $cropWatcherText
+    if (!$cropWatcherText.StartsWith('PASS:')) { throw "Crop watcher regression failed. See $cropWatcherResult" }
     $leaderResult = Join-Path $testRoot 'leader-commands.txt'
     if (!(Test-Path -LiteralPath $leaderResult)) { throw 'Native leader command tests did not run.' }
     $leaderText = Get-Content -LiteralPath $leaderResult -Raw

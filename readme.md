@@ -76,6 +76,10 @@ Các đường nối cũ chưa có metadata liên kết cần được tạo l�
 
 Chi tiết mới có tham chiếu bền vững tới `ACAD_FILTER/SPATIAL` để giữ XClip qua các bước clone và lưu/mở DWG. Chọn thêm polyline viền, dimension và annotation nếu muốn mang theo toàn bộ phần trình bày.
 
+Plugin áp đường bao bằng lệnh `XCLIP` gốc, gọi đồng bộ trong command context sau khi đóng transaction tạo bản sao. Cách này tránh tình trạng có `SpatialFilter` trong DWG nhưng AutoCAD không nhận đường bao do khởi tạo filter bằng API trước khi nó thuộc Database. Nếu áp clip hoặc tạo annotation thất bại, plugin dọn block chi tiết và đường viền vừa tạo. Một lần Undo hoàn tác toàn bộ chi tiết vừa trích; Redo khôi phục cả XClip.
+
+Khi gắn vào bản vẽ, watcher kiểm tra một lần các crop có metadata do Callout tạo. Sau lệnh chỉnh sửa, watcher cập nhật tham chiếu của các block/filter vừa thay đổi. Trạng thái tắt, đảo clip và thao tác xóa XClip chủ động được giữ; plugin không dựng lại đường bao đã bị xóa. Schema Xrecord hiện có được giữ nguyên. Các crop cũ chưa có metadata vẫn cần `CTFIXCROP`.
+
 Với chi tiết tạo bằng bản plugin cũ:
 
 1. Mở file nguồn còn XClip.
@@ -156,6 +160,9 @@ Các ca kiểm thử native bao gồm:
 
 - Giữ spatial filter sau khi lưu/mở DWG và clone qua hai database.
 - Block dịch chuyển, quay/phóng tỷ lệ, mirror và crop cũ được sửa.
+- Native `XCLIP` nhận đường bao ngay trong phiên tạo/sửa; thay đường bao đang có, clipdepth kế thừa, xóa clip chủ động và Undo/Redo.
+- Khung trích có Z khác 0; xác nhận cả hai cờ depth clipping đều tắt trong DXF.
+- Chạy trọn CT/CT1 bằng đầu vào kịch bản, kiểm tra crop trong hệ tọa độ block, một bước Undo/Redo và WBLOCK toàn bộ chi tiết tạo ra.
 - Sửa vertex đầu/cuối, thêm vertex giữa và cập nhật hai đầu tròn.
 - Copy riêng đường nối, copy cả bộ đối tượng và WBLOCK sang database khác.
 - Lưu/mở liên kết đầu tròn, callback cập nhật sau lệnh và Undo/Redo.
@@ -163,7 +170,7 @@ Các ca kiểm thử native bao gồm:
 - Xử lý theo ID trên bản vẽ có 10.000 polyline thường; không đồng bộ đường nối không nằm trong tập thay đổi.
 - Mở DWG trong tiến trình Core Console riêng, chỉ nạp assembly kiểm thử không tham chiếu Callout và xác nhận `Callout.dll` không được nạp. Kiểm tra REGEN, hình học native, XClip, attribute, dimension, sửa bằng API AutoCAD, lưu/mở lại và WBLOCK toàn bộ chi tiết, bao gồm cả hai đầu tròn và tham chiếu ngược.
 
-Các ca Core Console trước đây được xác minh trên AutoCAD 2021. Bộ kiểm thử mở rộng, gồm phiên không nạp Callout, đã chạy trên AutoCAD 2023. Preview khi kéo chuột, thao tác grip trực tiếp, in ấn, các phiên bản host khác và block dynamic/annotative thực tế cần được kiểm tra trong giao diện AutoCAD với dữ liệu sử dụng.
+Các ca mới về XClip, lệnh CT/CT1, Undo/Redo và phiên không nạp Callout được xác minh trên AutoCAD Core Console 2021. Bộ kiểm thử trước đó cũng đã chạy trên AutoCAD 2023. Preview khi kéo chuột, thao tác grip trực tiếp, in ấn, các phiên bản host khác và block dynamic/annotative thực tế cần được kiểm tra trong giao diện AutoCAD với dữ liệu sử dụng.
 
 ## Cấu trúc mã nguồn
 

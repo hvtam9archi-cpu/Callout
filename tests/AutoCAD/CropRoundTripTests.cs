@@ -12,8 +12,9 @@ namespace Callout.NativeTests
 {
     public class CropRoundTripTests
     {
-        private static readonly MethodInfo ApplyClip = typeof(CalloutCoreLogic).GetMethod("ApplyXClip", BindingFlags.NonPublic | BindingFlags.Static);
-        private static readonly MethodInfo RepairClip = typeof(CalloutCoreLogic).GetMethod("EnsureSpatialFilterCloneable", BindingFlags.NonPublic | BindingFlags.Static);
+        private static readonly Type CropStorage = typeof(CalloutCoreLogic).Assembly.GetType("Callout.Logic.CalloutCropStorage", true);
+        private static readonly MethodInfo RepairClip = CropStorage.GetMethod("EnsureCloneable");
+        private static readonly MethodInfo SynchronizeCrops = CropStorage.GetMethod("Synchronize");
 
         [CommandMethod("CTNATIVEREGRESSION", CommandFlags.Modal)]
         public void Run()
@@ -35,9 +36,12 @@ namespace Callout.NativeTests
                 RunCase(output, "mirrored", Matrix3d.Displacement(new Vector3d(300, 400, 0)) *
                     Matrix3d.Mirroring(new Plane(Point3d.Origin, Vector3d.XAxis)), false);
                 RunCase(output, "legacy-repaired", Matrix3d.Identity, true);
+                RunCase(output, "elevated", Matrix3d.Displacement(new Vector3d(120, -300, 180)), false);
+                RunSameDrawingCopyCase(output);
+                RunReplacedFilterCase(output);
                 LeaderLinkTests.RunSideDatabaseTests(output);
                 PortableDrawingFixture.Create(output);
-                File.WriteAllText(result, "PASS: four crop roundtrips; linked-leader vertex editing, independent COPY, WBLOCK and save/reopen.");
+                File.WriteAllText(result, "PASS: five crop roundtrips; same-drawing COPY before/after reopen; replaced-filter references; linked leaders and portability.");
             }
             catch (System.Exception ex)
             {
@@ -55,6 +59,7 @@ namespace Callout.NativeTests
             {
                 ObjectId sourceId = CreateClippedBlock(source, transform);
                 AssertCrop(source, sourceId);
+                AssertDisabledDepthPlanes(source, Path.Combine(output, name + "-depth.dxf"));
                 sourceHandle = sourceId.Handle;
                 source.SaveAs(sourcePath, DwgVersion.Current);
             }
@@ -101,7 +106,7 @@ namespace Callout.NativeTests
             }
         }
 
-        internal static ObjectId CreateClippedBlock(Database database, Matrix3d transform)
+        internal static ObjectId CreateClippedBlock(Database database, Matrix3d transform, bool applyCrop = true)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
@@ -125,12 +130,121 @@ namespace Callout.NativeTests
                     boundary.AddVertexAt(3, new Point2d(20, 60), 0, 0, 0);
                     boundary.Closed = true;
                     boundary.TransformBy(transform);
-                    ApplyClip.Invoke(null, new object[] { transaction, block, boundary });
-                    // Replacing an existing crop must also update its hard pointers.
-                    ApplyClip.Invoke(null, new object[] { transaction, block, boundary });
+                    if (applyCrop)
+                    {
+                        ApplySideDatabaseClip(transaction, block, boundary);
+                        ApplySideDatabaseClip(transaction, block, boundary);
+                    }
                 }
                 transaction.Commit();
                 return block.ObjectId;
+            }
+        }
+
+        private static void RunSameDrawingCopyCase(string output)
+        {
+            string path = Path.Combine(output, "same-drawing-copy.dwg");
+            Handle originalHandle;
+            using (Database database = new Database(true, true))
+            {
+                ObjectId originalId = CreateClippedBlock(database, Matrix3d.Identity);
+                originalHandle = originalId.Handle;
+                AssertIndependentCopy(database, originalId);
+                database.SaveAs(path, DwgVersion.Current);
+            }
+            using (Database reopened = Open(path))
+            {
+                ObjectId originalId = reopened.GetObjectId(false, originalHandle, 0);
+                ObjectId copyId = AssertIndependentCopy(reopened, originalId);
+                using (Transaction transaction = reopened.TransactionManager.StartTransaction())
+                {
+                    transaction.GetObject(originalId, OpenMode.ForWrite).Erase();
+                    transaction.Commit();
+                }
+                AssertCrop(reopened, copyId);
+                using (Database destination = new Database(true, true))
+                    AssertCrop(destination, Copy(reopened, copyId, destination));
+            }
+        }
+
+        private static ObjectId AssertIndependentCopy(Database database, ObjectId originalId)
+        {
+            ObjectId copyId;
+            using (IdMapping mapping = new IdMapping())
+            {
+                database.DeepCloneObjects(new ObjectIdCollection(new[] { originalId }), database.CurrentSpaceId, mapping, false);
+                copyId = mapping.Lookup(originalId).Value;
+            }
+            AssertCrop(database, originalId);
+            AssertCrop(database, copyId);
+            using (Transaction transaction = database.TransactionManager.StartTransaction())
+            {
+                var copy = (BlockReference)transaction.GetObject(copyId, OpenMode.ForWrite);
+                copy.TransformBy(Matrix3d.Displacement(new Vector3d(300, 200, 0)));
+                using (var boundary = new Polyline(4))
+                {
+                    boundary.AddVertexAt(0, new Point2d(320, 220), 0, 0, 0);
+                    boundary.AddVertexAt(1, new Point2d(360, 220), 0, 0, 0);
+                    boundary.AddVertexAt(2, new Point2d(360, 260), 0, 0, 0);
+                    boundary.AddVertexAt(3, new Point2d(320, 260), 0, 0, 0);
+                    boundary.Closed = true;
+                    ApplySideDatabaseClip(transaction, copy, boundary);
+                }
+                transaction.Commit();
+            }
+            AssertCrop(database, originalId);
+            AssertCrop(database, copyId);
+            return copyId;
+        }
+
+        private static void RunReplacedFilterCase(string output)
+        {
+            string path = Path.Combine(output, "replaced-filter-source.dwg");
+            Handle handle;
+            using (Database database = new Database(true, true))
+            {
+                ObjectId blockId = CreateClippedBlock(database, Matrix3d.Identity);
+                handle = blockId.Handle;
+                database.SaveAs(path, DwgVersion.Current);
+            }
+            using (Database reopened = Open(path))
+            {
+                ObjectId blockId = reopened.GetObjectId(false, handle, 0);
+                using (Transaction transaction = reopened.TransactionManager.StartTransaction())
+                {
+                    var block = (BlockReference)transaction.GetObject(blockId, OpenMode.ForRead);
+                    var extension = (DBDictionary)transaction.GetObject(block.ExtensionDictionary, OpenMode.ForRead);
+                    var filters = (DBDictionary)transaction.GetObject(extension.GetAt("ACAD_FILTER"), OpenMode.ForWrite);
+                    var previous = (SpatialFilter)transaction.GetObject(filters.GetAt("SPATIAL"), OpenMode.ForWrite);
+                    var replacement = new SpatialFilter { Definition = previous.Definition };
+                    filters.Remove("SPATIAL");
+                    previous.Erase();
+                    filters.SetAt("SPATIAL", replacement);
+                    transaction.AddNewlyCreatedDBObject(replacement, true);
+                    transaction.Commit();
+                }
+                using (Transaction transaction = reopened.TransactionManager.StartTransaction())
+                {
+                    var block = (BlockReference)transaction.GetObject(blockId, OpenMode.ForRead);
+                    var extension = (DBDictionary)transaction.GetObject(block.ExtensionDictionary, OpenMode.ForRead);
+                    var filters = (DBDictionary)transaction.GetObject(extension.GetAt("ACAD_FILTER"), OpenMode.ForRead);
+                    SynchronizeCrops.Invoke(null, new object[] { reopened, transaction,
+                        new[] { filters.GetAt("SPATIAL") } });
+                    transaction.Commit();
+                }
+                AssertCrop(reopened, blockId);
+                using (Database destination = new Database(true, true))
+                {
+                    ObjectId copiedId = Copy(reopened, blockId, destination);
+                    AssertCrop(destination, copiedId);
+                    Handle copiedHandle = copiedId.Handle;
+                    string copiedPath = Path.Combine(output, "replaced-filter-copy.dwg");
+                    destination.SaveAs(copiedPath, DwgVersion.Current);
+                    using (Database copiedReopened = Open(copiedPath))
+                    using (Database secondDestination = new Database(true, true))
+                        AssertCrop(secondDestination, Copy(copiedReopened,
+                            copiedReopened.GetObjectId(false, copiedHandle, 0), secondDestination));
+                }
             }
         }
 
@@ -142,6 +256,61 @@ namespace Callout.NativeTests
                     mapping, DuplicateRecordCloning.Ignore, false);
                 return mapping.Lookup(sourceId).Value;
             }
+        }
+
+        internal static ObjectId CreateBoundary(Database database)
+        {
+            using (Transaction transaction = database.TransactionManager.StartTransaction())
+            {
+                var boundary = new Polyline(4);
+                boundary.AddVertexAt(0, new Point2d(20, 20), 0, 0, 0);
+                boundary.AddVertexAt(1, new Point2d(60, 20), 0, 0, 0);
+                boundary.AddVertexAt(2, new Point2d(60, 60), 0, 0, 0);
+                boundary.AddVertexAt(3, new Point2d(20, 60), 0, 0, 0);
+                boundary.Closed = true;
+                var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
+                space.AppendEntity(boundary);
+                transaction.AddNewlyCreatedDBObject(boundary, true);
+                transaction.Commit();
+                return boundary.ObjectId;
+            }
+        }
+
+        private static void ApplySideDatabaseClip(Transaction transaction, BlockReference block, Polyline boundary)
+        {
+            if (block.Database == Autodesk.AutoCAD.ApplicationServices.Core.Application.DocumentManager.MdiActiveDocument?.Database)
+                throw new InvalidOperationException("The side-database fixture must not create an editor boundary.");
+            if (block.ExtensionDictionary.IsNull) block.CreateExtensionDictionary();
+            var extension = (DBDictionary)transaction.GetObject(block.ExtensionDictionary, OpenMode.ForWrite);
+            DBDictionary filters;
+            if (extension.Contains("ACAD_FILTER"))
+                filters = (DBDictionary)transaction.GetObject(extension.GetAt("ACAD_FILTER"), OpenMode.ForWrite);
+            else
+            {
+                filters = new DBDictionary();
+                extension.SetAt("ACAD_FILTER", filters);
+                transaction.AddNewlyCreatedDBObject(filters, true);
+            }
+            if (filters.Contains("SPATIAL"))
+            {
+                ObjectId oldId = filters.GetAt("SPATIAL");
+                filters.Remove("SPATIAL");
+                transaction.GetObject(oldId, OpenMode.ForWrite).Erase();
+            }
+            var points = new Point2dCollection();
+            Matrix3d worldToBlock = block.BlockTransform.Inverse();
+            double elevation = 0;
+            for (int i = 0; i < boundary.NumberOfVertices; i++)
+            {
+                Point3d point = boundary.GetPoint3dAt(i).TransformBy(worldToBlock);
+                points.Add(new Point2d(point.X, point.Y));
+                elevation = point.Z;
+            }
+            var filter = new SpatialFilter { Definition = new SpatialFilterDefinition(points, Vector3d.ZAxis, elevation, 1.0e300, 1.0e300, true) };
+            filters.SetAt("SPATIAL", filter);
+            transaction.AddNewlyCreatedDBObject(filter, true);
+            object[] arguments = { transaction, block, false };
+            Check((bool)RepairClip.Invoke(null, arguments), "Could not register side-database crop references.");
         }
 
         private static Database Open(string path)
@@ -160,7 +329,7 @@ namespace Callout.NativeTests
             }
         }
 
-        private static void AssertCrop(Database database, ObjectId blockId)
+        internal static void AssertCrop(Database database, ObjectId blockId)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
@@ -173,9 +342,21 @@ namespace Callout.NativeTests
                 Check(filters.Contains("SPATIAL"), "SPATIAL was lost.");
                 ObjectId filterId = filters.GetAt("SPATIAL");
                 SpatialFilter filter = (SpatialFilter)transaction.GetObject(filterId, OpenMode.ForRead);
-                Check(filter.Definition.Enabled && filter.Definition.GetPoints().Count == 4, "Crop was disabled or lost its polygon.");
+                Check(extension.OwnerId == blockId && filters.OwnerId == extension.ObjectId && filter.OwnerId == dictionaryId,
+                    "Copied crop is owned by a different block.");
+                Check(filter.Definition.Enabled && (filter.Definition.GetPoints().Count == 4 || filter.Definition.GetPoints().Count == 2),
+                    "Crop was disabled or lost its polygon.");
+                Check(Math.Abs(filter.Definition.FrontClip) > 1.0e299 && Math.Abs(filter.Definition.BackClip) > 1.0e299,
+                    "A 2D callout unexpectedly clips geometry by Z depth.");
+                Check(!filter.Inverted, "A newly extracted detail retained inverted clipping.");
                 foreach (Point2d point in filter.Definition.GetPoints())
-                    Check((Near(point.X, 20) || Near(point.X, 60)) && (Near(point.Y, 20) || Near(point.Y, 60)), "Crop coordinates changed.");
+                {
+                    Point3d blockPoint = new Point3d(point.X, point.Y, 0)
+                        .TransformBy(filter.ClipSpaceToWorldCoordinateSystemTransform)
+                        .TransformBy(filter.OriginalInverseBlockTransform);
+                    Check((Near(blockPoint.X, 20) || Near(blockPoint.X, 60)) && (Near(blockPoint.Y, 20) || Near(blockPoint.Y, 60)),
+                        "Crop coordinates changed in block space.");
+                }
                 Check(extension.Contains("TH_CALLOUT_CROP_REFS_V1"), "Persistent crop references were lost.");
                 Xrecord record = (Xrecord)transaction.GetObject(extension.GetAt("TH_CALLOUT_CROP_REFS_V1"), OpenMode.ForRead);
                 using (ResultBuffer buffer = record.Data)
@@ -190,6 +371,29 @@ namespace Callout.NativeTests
         }
 
         private static bool Near(double a, double b) => Math.Abs(a - b) < 1e-6;
+
+        private static void AssertDisabledDepthPlanes(Database database, string path)
+        {
+            database.DxfOut(path, 16, DwgVersion.Current);
+            string[] lines = File.ReadAllLines(path);
+            bool inFilter = false;
+            bool frontDisabled = false;
+            bool backDisabled = false;
+            for (int i = 0; i + 1 < lines.Length; i += 2)
+            {
+                string code = lines[i].Trim();
+                string value = lines[i + 1].Trim();
+                if (code == "0")
+                {
+                    if (inFilter) break;
+                    inFilter = value == "SPATIAL_FILTER";
+                }
+                if (!inFilter) continue;
+                if (code == "72") frontDisabled = value == "0";
+                if (code == "73") backDisabled = value == "0";
+            }
+            Check(frontDisabled && backDisabled, "Native XClip still has a depth clipping plane enabled.");
+        }
         private static void Check(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException(message);
