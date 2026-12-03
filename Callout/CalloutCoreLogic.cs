@@ -317,12 +317,6 @@ namespace Callout.Logic
                     Matrix3d mathTransform = Matrix3d.Scaling(calloutScale, finalPosition) *
                                              Matrix3d.Displacement(basePoint.GetVectorTo(finalPosition));
 
-                    Point3d sourceBubblePos = basePoint;
-                    if (isFarCallout)
-                    {
-                        sourceBubblePos = new Point3d(originalExtents.MaxPoint.X + (12.0 * sourceDimensionScale), originalExtents.MaxPoint.Y + (12.0 * sourceDimensionScale), 0);
-                    }
-
                     ObjectId clonedBlockId = ObjectId.Null;
                     ObjectId detailBoundaryId = ObjectId.Null;
                     try
@@ -405,35 +399,7 @@ namespace Callout.Logic
                                 ObjectId detailBlockId = CalloutHelpers.EnsureDetailCalloutBlock(database, transaction);
                                 if (!detailBlockId.IsNull)
                                 {
-                                    Curve farBoundaryCurve = transaction.GetObject(boundaryPolylineId, OpenMode.ForRead) as Curve;
-                                    {
-                                        Point3d closestPoint = farBoundaryCurve.GetClosestPointTo(sourceBubblePos, false);
-                                        
-                                        double bubbleRadius = 6.0 * sourceDimensionScale;
-                                        Point3d leaderEnd = new Point3d(sourceBubblePos.X - bubbleRadius, sourceBubblePos.Y, 0);
-                                        double kneeX = Math.Max(leaderEnd.X - (4.0 * sourceDimensionScale), closestPoint.X + (2.0 * sourceDimensionScale));
-                                        Point3d leaderKnee = new Point3d(kneeX, sourceBubblePos.Y, 0);
-                                        
-                                        using (Polyline bubbleLeader = new Polyline())
-                                        {
-                                            bubbleLeader.SetDatabaseDefaults();
-                                            bubbleLeader.AddVertexAt(0, new Point2d(closestPoint.X, closestPoint.Y), 0, 0, 0);
-                                            bubbleLeader.AddVertexAt(1, new Point2d(leaderKnee.X, leaderKnee.Y), 0, 0, 0);
-                                            bubbleLeader.AddVertexAt(2, new Point2d(leaderEnd.X, leaderEnd.Y), 0, 0, 0);
-                                            bubbleLeader.LayerId = sourceLayerId;
-                                            currentSpace.AppendEntity(bubbleLeader);
-                                            transaction.AddNewlyCreatedDBObject(bubbleLeader, true);
-                                        }
-
-                                        using (Entity dot = CalloutHelpers.CreateLeaderDot(closestPoint, 2.0 * sourceDimensionScale))
-                                        {
-                                            dot.LayerId = sourceLayerId;
-                                            currentSpace.AppendEntity(dot);
-                                            transaction.AddNewlyCreatedDBObject(dot, true);
-                                        }
-                                    }
-
-                                    using (BlockReference sourceBubble = new BlockReference(sourceBubblePos, detailBlockId))
+                                    using (BlockReference sourceBubble = new BlockReference(basePoint, detailBlockId))
                                     {
                                         sourceBubble.ScaleFactors = new Scale3d(sourceDimensionScale);
                                         sourceBubble.LayerId = sourceLayerId;
@@ -533,6 +499,12 @@ namespace Callout.Logic
                                         }
                                     }
                                 }
+                            }
+                            if (isFarCallout && !_newSourceBubbleId.IsNull)
+                            {
+                                var sourceBubble = (BlockReference)transaction.GetObject(_newSourceBubbleId, OpenMode.ForWrite);
+                                CalloutBubblePlacement.Place(sourceBubble, originalBoundaryCurve, sourceDimensionScale,
+                                    sourceLayerId, currentSpace, transaction);
                             }
                             transaction.Commit();
                         }
@@ -1003,243 +975,10 @@ namespace Callout.Logic
 
         private static double CreateAutoDimensionGeometry(BlockReference sourceBlock, Curve boundaryCurve, Matrix3d finalTransform, BlockTableRecord currentSpace, ObjectId dimensionStyleId, double dimensionScale, double calloutScale, Point3d originalCenter, Point3d newCenter, ObjectId dimensionLayerId, Transaction transaction)
         {
-            List<Point3d> validPoints = new List<Point3d>();
-            List<Arc> validArcs = new List<Arc>();
-            List<Circle> validCircles = new List<Circle>();
-            double extraBottomOffset = 0.0;
-
-            try
-            {
-                CalloutClipPolygon clipPolygon = CreateClipPolygon(CreateBoundarySamplePoints(boundaryCurve, Matrix3d.Identity));
-                ExtractGeometryRecursive(sourceBlock.BlockTableRecord, sourceBlock.BlockTransform, clipPolygon, finalTransform, validPoints, validArcs, validCircles, transaction, new HashSet<ObjectId>());
-
-                // Debug output
-                var ed = Application.DocumentManager.MdiActiveDocument?.Editor;
-                ed?.WriteMessage($"\n[CT Debug] Points={validPoints.Count}, Arcs={validArcs.Count}, Circles={validCircles.Count}");
-
-                Extents3d finalBoundaryExtents;
-                using (Curve clonedBoundary = boundaryCurve.Clone() as Curve)
-                {
-                    clonedBoundary.TransformBy(finalTransform);
-                    finalBoundaryExtents = clonedBoundary.GeometricExtents;
-                }
-
-                bool isPlaceTop = newCenter.Y >= originalCenter.Y;
-                double referenceY = isPlaceTop ? finalBoundaryExtents.MaxPoint.Y : finalBoundaryExtents.MinPoint.Y;
-                double directionY = isPlaceTop ? 1.0 : -1.0;
-
-                bool isPlaceRight = newCenter.X >= originalCenter.X;
-                double referenceX = isPlaceRight ? finalBoundaryExtents.MaxPoint.X : finalBoundaryExtents.MinPoint.X;
-                double directionX = isPlaceRight ? 1.0 : -1.0;
-
-                double firstLayerOffset = 8.0 * dimensionScale;
-                double secondLayerOffset = firstLayerOffset + (6.0 * dimensionScale);
-                double dimensionLinearFactor = 1.0 / calloutScale;
-
-                // === DIM CUNG TRÒN (Arc): AlignedDimension với text "R<>" ===
-                var arcGroups = GroupByRadius(validArcs.Select(a => new RadiusItem { Radius = a.Radius, Entity = a }), dimensionScale);
-                foreach (var group in arcGroups)
-                {
-                    Arc representative = (Arc)group.First().Entity;
-                    int count = group.Count;
-
-                    try
-                    {
-                        // Tính điểm trên cung ở giữa
-                        double midAngle = representative.StartAngle + (representative.TotalAngle / 2.0);
-                        Point3d pointOnArc = new Point3d(
-                            representative.Center.X + representative.Radius * Math.Cos(midAngle),
-                            representative.Center.Y + representative.Radius * Math.Sin(midAngle), 0);
-
-                        // Vị trí dim line: offset ra ngoài theo hướng midAngle
-                        Vector3d outDir = new Vector3d(Math.Cos(midAngle), Math.Sin(midAngle), 0);
-                        Point3d dimLinePoint = pointOnArc + outDir * (firstLayerOffset * 0.4);
-
-                        string dimText = count > 1 ? $"{count}x R<>" : "R<>";
-
-                        using (AlignedDimension arcDim = new AlignedDimension())
-                        {
-                            arcDim.SetDatabaseDefaults();
-                            arcDim.XLine1Point = representative.Center;
-                            arcDim.XLine2Point = pointOnArc;
-                            arcDim.DimLinePoint = dimLinePoint;
-                            arcDim.DimensionStyle = dimensionStyleId;
-                            arcDim.Dimlfac = dimensionLinearFactor;
-                            arcDim.DimensionText = dimText;
-                            arcDim.LayerId = dimensionLayerId;
-                            CalloutHelpers.SetFixedExtensionLine(arcDim, 6.0);
-
-                            currentSpace.AppendEntity(arcDim);
-                            transaction.AddNewlyCreatedDBObject(arcDim, true);
-                        }
-                    }
-                    catch (System.Exception ex)
-                    {
-                        ed?.WriteMessage($"\n[CT] Arc dim error: {ex.Message}");
-                    }
-                }
-
-                // === DIM ĐƯỜNG TRÒN (Circle): AlignedDimension với text "%%C<>" ===
-                var circleGroups = GroupByRadius(validCircles.Select(c => new RadiusItem { Radius = c.Radius, Entity = c }), dimensionScale);
-                int circleGroupIndex = 0;
-                foreach (var group in circleGroups)
-                {
-                    Circle representative = (Circle)group.First().Entity;
-                    int count = group.Count;
-
-                    try
-                    {
-                        double angle = (Math.PI / 4.0) + (circleGroupIndex * Math.PI / 6.0);
-                        Point3d pointOnCircle = new Point3d(
-                            representative.Center.X + representative.Radius * Math.Cos(angle),
-                            representative.Center.Y + representative.Radius * Math.Sin(angle), 0);
-                        Point3d oppositePoint = new Point3d(
-                            representative.Center.X - representative.Radius * Math.Cos(angle),
-                            representative.Center.Y - representative.Radius * Math.Sin(angle), 0);
-
-                        Vector3d outDir = new Vector3d(Math.Cos(angle), Math.Sin(angle), 0);
-                        Point3d dimLinePoint = pointOnCircle + outDir * (firstLayerOffset * 0.3);
-
-                        // %%C = ký hiệu đường kính (⌀), Dimlfac * 2 vì dim đo bán kính nhưng hiển thị đường kính
-                        string dimText = count > 1 ? $"{count}x %%C<>" : "%%C<>";
-
-                        using (AlignedDimension circleDim = new AlignedDimension())
-                        {
-                            circleDim.SetDatabaseDefaults();
-                            circleDim.XLine1Point = oppositePoint;
-                            circleDim.XLine2Point = pointOnCircle;
-                            circleDim.DimLinePoint = dimLinePoint;
-                            circleDim.DimensionStyle = dimensionStyleId;
-                            circleDim.Dimlfac = dimensionLinearFactor;
-                            circleDim.DimensionText = dimText;
-                            circleDim.LayerId = dimensionLayerId;
-                            CalloutHelpers.SetFixedExtensionLine(circleDim, 6.0);
-
-                            currentSpace.AppendEntity(circleDim);
-                            transaction.AddNewlyCreatedDBObject(circleDim, true);
-                        }
-                        circleGroupIndex++;
-                    }
-                    catch (System.Exception ex)
-                    {
-                        ed?.WriteMessage($"\n[CT] Circle dim error: {ex.Message}");
-                    }
-                }
-
-                if (validPoints.Count == 0) return extraBottomOffset;
-
-                var distinctX = validPoints.Select(p => Math.Round(p.X, 2)).Distinct().OrderBy(x => x).ToList();
-                var distinctY = validPoints.Select(p => Math.Round(p.Y, 2)).Distinct().OrderBy(y => y).ToList();
-
-                double minDimDist = 5.0 * dimensionScale;
-
-                // Lọc thông minh: luôn giữ điểm đầu + cuối, bỏ các điểm quá gần nhau ở giữa
-                distinctX = FilterDimPoints(distinctX, minDimDist);
-                distinctY = FilterDimPoints(distinctY, minDimDist);
-
-                if (!isPlaceTop)
-                {
-                    if (distinctX.Count > 2) extraBottomOffset = secondLayerOffset + (4.0 * dimensionScale);
-                    else if (distinctX.Count > 1) extraBottomOffset = firstLayerOffset + (4.0 * dimensionScale);
-                }
-
-                if (distinctX.Count > 1)
-                {
-                    for (int i = 0; i < distinctX.Count - 1; i++)
-                    {
-                        using (RotatedDimension dimensionX = new RotatedDimension())
-                        {
-                            dimensionX.LayerId = dimensionLayerId;
-                            dimensionX.SetDatabaseDefaults();
-                            dimensionX.DimensionStyle = dimensionStyleId;
-                            dimensionX.Dimlfac = dimensionLinearFactor;
-                            CalloutHelpers.SetFixedExtensionLine(dimensionX, 6.0);
-
-                            dimensionX.XLine1Point = new Point3d(distinctX[i], referenceY, 0);
-                            dimensionX.XLine2Point = new Point3d(distinctX[i + 1], referenceY, 0);
-                            dimensionX.DimLinePoint = new Point3d(distinctX[i], referenceY + (directionY * firstLayerOffset), 0);
-                            dimensionX.Rotation = 0.0;
-                            currentSpace.AppendEntity(dimensionX);
-                            transaction.AddNewlyCreatedDBObject(dimensionX, true);
-                        }
-                    }
-
-                    if (distinctX.Count > 2)
-                    {
-                        using (RotatedDimension totalDimensionX = new RotatedDimension())
-                        {
-                            totalDimensionX.LayerId = dimensionLayerId;
-                            totalDimensionX.SetDatabaseDefaults();
-                            totalDimensionX.DimensionStyle = dimensionStyleId;
-                            totalDimensionX.Dimlfac = dimensionLinearFactor;
-                            CalloutHelpers.SetFixedExtensionLine(totalDimensionX, 6.0);
-
-                            totalDimensionX.XLine1Point = new Point3d(distinctX.First(), referenceY, 0);
-                            totalDimensionX.XLine2Point = new Point3d(distinctX.Last(), referenceY, 0);
-                            totalDimensionX.DimLinePoint = new Point3d(distinctX.First(), referenceY + (directionY * secondLayerOffset), 0);
-                            totalDimensionX.Rotation = 0.0;
-                            currentSpace.AppendEntity(totalDimensionX);
-                            transaction.AddNewlyCreatedDBObject(totalDimensionX, true);
-                        }
-                    }
-                }
-
-                if (distinctY.Count > 1)
-                {
-                    for (int i = 0; i < distinctY.Count - 1; i++)
-                    {
-                        using (RotatedDimension dimensionY = new RotatedDimension())
-                        {
-                            dimensionY.LayerId = dimensionLayerId;
-                            dimensionY.SetDatabaseDefaults();
-                            dimensionY.DimensionStyle = dimensionStyleId;
-                            dimensionY.Dimlfac = dimensionLinearFactor;
-                            CalloutHelpers.SetFixedExtensionLine(dimensionY, 6.0);
-
-                            dimensionY.XLine1Point = new Point3d(referenceX, distinctY[i], 0);
-                            dimensionY.XLine2Point = new Point3d(referenceX, distinctY[i + 1], 0);
-                            dimensionY.DimLinePoint = new Point3d(referenceX + (directionX * firstLayerOffset), distinctY[i], 0);
-                            dimensionY.Rotation = Math.PI / 2.0;
-                            currentSpace.AppendEntity(dimensionY);
-                            transaction.AddNewlyCreatedDBObject(dimensionY, true);
-                        }
-                    }
-
-                    if (distinctY.Count > 2)
-                    {
-                        using (RotatedDimension totalDimensionY = new RotatedDimension())
-                        {
-                            totalDimensionY.LayerId = dimensionLayerId;
-                            totalDimensionY.SetDatabaseDefaults();
-                            totalDimensionY.DimensionStyle = dimensionStyleId;
-                            totalDimensionY.Dimlfac = dimensionLinearFactor;
-                            CalloutHelpers.SetFixedExtensionLine(totalDimensionY, 6.0);
-
-                            totalDimensionY.XLine1Point = new Point3d(referenceX, distinctY.First(), 0);
-                            totalDimensionY.XLine2Point = new Point3d(referenceX, distinctY.Last(), 0);
-                            totalDimensionY.DimLinePoint = new Point3d(referenceX + (directionX * secondLayerOffset), distinctY.First(), 0);
-                            totalDimensionY.Rotation = Math.PI / 2.0;
-                            currentSpace.AppendEntity(totalDimensionY);
-                            transaction.AddNewlyCreatedDBObject(totalDimensionY, true);
-                        }
-                    }
-                }
-
-            }
-            finally
-            {
-                // NGUYÊN TẮC: Clear triệt để các Entities tạm thời đã tạo trong List
-                foreach (var arc in validArcs)
-                {
-                    if (arc != null && !arc.IsDisposed) arc.Dispose();
-                }
-                foreach (var circle in validCircles)
-                {
-                    if (circle != null && !circle.IsDisposed) circle.Dispose();
-                }
-            }
-            
-            return extraBottomOffset;
+            return CalloutDimensionService.Create(sourceBlock, boundaryCurve,
+                CreateBoundarySamplePoints(boundaryCurve, Matrix3d.Identity), finalTransform,
+                currentSpace, dimensionStyleId, dimensionScale, calloutScale, originalCenter, newCenter,
+                dimensionLayerId, transaction);
         }
 
         /// <summary>
@@ -1318,69 +1057,6 @@ namespace Callout.Logic
         // ==========================================
         // CÁC HÀM HELPER ĐỘC LẬP
         // ==========================================
-
-        /// <summary>
-        /// Data class để nhóm Circle/Arc theo bán kính.
-        /// </summary>
-        private class RadiusItem
-        {
-            public double Radius { get; set; }
-            public DBObject Entity { get; set; }
-        }
-
-        /// <summary>
-        /// Nhóm các Circle/Arc cùng bán kính (sai số 0.5 * dimScale).
-        /// Trả về các nhóm, mỗi nhóm chỉ cần dim 1 đại diện kèm số lượng.
-        /// </summary>
-        private static List<List<RadiusItem>> GroupByRadius(IEnumerable<RadiusItem> items, double dimScale)
-        {
-            double tolerance = 0.5 * dimScale;
-            var sorted = items.OrderBy(i => i.Radius).ToList();
-            var groups = new List<List<RadiusItem>>();
-
-            foreach (var item in sorted)
-            {
-                bool added = false;
-                foreach (var group in groups)
-                {
-                    if (Math.Abs(group[0].Radius - item.Radius) <= tolerance)
-                    {
-                        group.Add(item);
-                        added = true;
-                        break;
-                    }
-                }
-                if (!added) groups.Add(new List<RadiusItem> { item });
-            }
-            return groups;
-        }
-
-        /// <summary>
-        /// Lọc điểm dim thông minh: luôn giữ first + last, merge các điểm quá gần nhau ở giữa.
-        /// </summary>
-        private static List<double> FilterDimPoints(List<double> sortedPoints, double minDist)
-        {
-            if (sortedPoints.Count <= 2) return sortedPoints;
-
-            var result = new List<double> { sortedPoints.First() };
-            double lastVal = sortedPoints.Last();
-
-            for (int i = 1; i < sortedPoints.Count - 1; i++)
-            {
-                // Giữ điểm nếu đủ xa điểm trước VÀ đủ xa điểm cuối
-                if (sortedPoints[i] - result.Last() >= minDist && lastVal - sortedPoints[i] >= minDist)
-                {
-                    result.Add(sortedPoints[i]);
-                }
-            }
-
-            // Luôn giữ điểm cuối
-            if (Math.Abs(result.Last() - lastVal) > 0.01)
-            {
-                result.Add(lastVal);
-            }
-            return result;
-        }
 
         private static bool IsInsideClip(Point3d pointWcs, CalloutClipPolygon clipPolygon)
         {

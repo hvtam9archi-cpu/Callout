@@ -97,6 +97,7 @@ try {
     $text = Get-Content -LiteralPath $result -Raw
     Write-Output $text
     if (!$text.StartsWith('PASS:')) { throw "Native crop regression failed. See $result" }
+    Get-Content -LiteralPath (Join-Path $testRoot 'annotations.txt')
     $cropWatcherResult = Join-Path $testRoot 'crop-watcher.txt'
     if (!(Test-Path -LiteralPath $cropWatcherResult)) { throw 'Crop watcher tests did not run.' }
     $cropWatcherText = Get-Content -LiteralPath $cropWatcherResult -Raw

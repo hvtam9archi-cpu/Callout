@@ -46,6 +46,20 @@ Chi tiết vẫn dùng chung định nghĩa block với nguồn. Chỉnh định
 
 Thiết lập `CT2` hiện được lưu trong bộ nhớ của phiên AutoCAD; khi khởi động phiên mới, cần chọn lại thiết lập. Liên kết `CT1` đã ghi vào DWG vẫn được giữ khi lưu/mở file.
 
+### Dimension tự động
+
+- Bỏ đường bao vùng trích, kể cả đường bao trùng hình học nằm trong block lồng. Không dùng mép khung hoặc giao điểm do XClip cắt ra làm chân dim.
+- Chọn cạnh thẳng, cạnh polyline và tâm lỗ; bỏ chữ, hatch, dimension có sẵn và hình học trên layer tắt/đóng băng. Cạnh hoặc lỗ/cung bị khung cắt qua được bỏ khỏi dim tự động.
+- Dùng dim tuyến tính cho cạnh ngang/dọc và khoảng cách tâm lỗ; chân đường dóng đặt tại điểm thật trên hình học. Dùng `DAL` cho chiều dài cạnh nghiêng, `DRA` cho bán kính cung (cả bulge), `DDI` cho đường kính circle/polyline tròn.
+- Gộp các cung/lỗ cùng loại và cùng bán kính bằng một dim kèm số lượng; không gộp các bán kính chỉ vì dimscale lớn. Bỏ các cạnh và lỗ trùng hình học; giảm các mốc tuyến tính quá sát nhau để giữ khoảng đọc chữ.
+- Giá trị đo bù tỷ lệ phóng chi tiết. Circle/arc bị scale không đều dùng kích thước tuyến tính từ cực trị thật của ellipse, không tạo dim bán kính/đường kính sai.
+
+### Vị trí bubble nguồn CT1
+
+Bubble được bố trí sau khi có dimension và tiêu đề. Plugin thử các vị trí xung quanh khung nguồn, tránh phạm vi hình học, chữ, attribute và bubble hiện có trong cùng không gian bản vẽ, gồm đối tượng trong block lồng. Phạm vi kiểm tra có khoảng hở và có thể bảo thủ đối với hình nghiêng hoặc hình cong. Nếu vùng xung quanh quá chật, bubble được đưa ra ngoài phạm vi đang có đối tượng.
+
+Đường nối được tính từ vị trí cuối: một đầu trên khung nguồn, đầu kia trên vòng ngoài bubble, giữ đúng cao độ khung. Chữ trong bubble được căn lại và chuyển cùng block. Việc tìm chỗ trống áp dụng lúc tạo CT1; không tự bố trí lại khi người dùng di chuyển các đối tượng về sau. Đường nối có thể cắt qua hình học khác trên đường đi.
+
 ## Chuyển DWG sang máy không cài Callout
 
 Hình học được lưu bằng đối tượng AutoCAD chuẩn: block, XClip (`SpatialFilter`), polyline, attribute, chữ và dimension. Metadata liên kết là Xrecord trong DWG; không có custom entity, proxy do Callout tạo hoặc field cần bộ xử lý của plugin. Máy nhận không cần `Callout.dll` để mở, sửa bằng lệnh AutoCAD, lưu lại và copy toàn bộ chi tiết.
@@ -163,6 +177,8 @@ Các ca kiểm thử native bao gồm:
 - Native `XCLIP` nhận đường bao ngay trong phiên tạo/sửa; thay đường bao đang có, clipdepth kế thừa, xóa clip chủ động và Undo/Redo.
 - Khung trích có Z khác 0; xác nhận cả hai cờ depth clipping đều tắt trong DXF.
 - Chạy trọn CT/CT1 bằng đầu vào kịch bản, kiểm tra crop trong hệ tọa độ block, một bước Undo/Redo và WBLOCK toàn bộ chi tiết tạo ra.
+- Loại khung/annotation/layer ẩn khỏi dim, kiểm tra entity native DRA/DDI/DAL, chân dim trên hình học, bán kính gần nhau, tỷ lệ/mirror, bulge, ellipse quay/scale không đều và đối tượng bị cắt.
+- Đặt tám bubble liên tiếp với vật cản lồng trong block và số tờ trống/có chữ; kiểm tra khoảng cách, attribute, cao độ và hai đầu đường nối. File `annotation-bubble-layout.dwg` được lưu trong thư mục kết quả kiểm thử.
 - Sửa vertex đầu/cuối, thêm vertex giữa và cập nhật hai đầu tròn.
 - Copy riêng đường nối, copy cả bộ đối tượng và WBLOCK sang database khác.
 - Lưu/mở liên kết đầu tròn, callback cập nhật sau lệnh và Undo/Redo.
@@ -178,6 +194,8 @@ Các ca mới về XClip, lệnh CT/CT1, Undo/Redo và phiên không nạp Callo
 | --- | --- |
 | `CalloutCommand.cs` | Đăng ký các lệnh AutoCAD. |
 | `CalloutCoreLogic.cs` | Điều phối trích chi tiết, transaction, XClip và dimension. |
+| `CalloutDimensionService.cs` | Chọn đặc trưng hình học và tạo dimension native theo loại. |
+| `CalloutBubblePlacement.cs` | Tìm vị trí bubble nguồn CT1 và tạo đường nối đúng hai đầu. |
 | `CalloutJig.cs` | Preview bằng `DrawJig`/`PushClipBoundary` và xử lý phím tỷ lệ. |
 | `CalloutClipPolygon.cs` | Validation polygon, kiểm tra điểm và giao cắt hình học thuần. |
 | `CalloutLeaderRouter.cs` | Chọn đường nối vuông góc giữa hai đường bao. |
