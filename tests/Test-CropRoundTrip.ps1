@@ -73,6 +73,14 @@ $lines = @(
     '_.U',
     'CTLEADERCHECKUNDO',
     'CTLEADERFINISH',
+    'CTERASEDSAVESETUP',
+    '_.SAVEAS',
+    '_2018',
+    ('"' + (Join-Path $testRoot 'erased-qsave.dwg').Replace('\', '/') + '"'),
+    '_.QSAVE',
+    '_.QSAVE',
+    '_.QSAVE',
+    'CTERASEDSAVECHECK',
     '_.QUIT',
     '_N',
     ''
@@ -97,6 +105,7 @@ try {
     $text = Get-Content -LiteralPath $result -Raw
     Write-Output $text
     if (!$text.StartsWith('PASS:')) { throw "Native crop regression failed. See $result" }
+    Get-Content -LiteralPath (Join-Path $testRoot 'erased-references.txt')
     Get-Content -LiteralPath (Join-Path $testRoot 'annotations.txt')
     $cropWatcherResult = Join-Path $testRoot 'crop-watcher.txt'
     if (!(Test-Path -LiteralPath $cropWatcherResult)) { throw 'Crop watcher tests did not run.' }
@@ -108,6 +117,13 @@ try {
     $leaderText = Get-Content -LiteralPath $leaderResult -Raw
     Write-Output $leaderText
     if (!$leaderText.StartsWith('PASS:')) { throw "Native leader regression failed. See $leaderResult" }
+    $erasedSaveText = Get-Content -LiteralPath (Join-Path $testRoot 'erased-save-commands.txt') -Raw
+    Write-Output $erasedSaveText
+    if (!$erasedSaveText.StartsWith('PASS:')) { throw 'Erased-reference QSAVE regression failed.' }
+    $consoleText = Get-Content -LiteralPath (Join-Path $testRoot 'console.log') -Encoding Unicode -Raw
+    if ($consoleText -match '\[Callout Watcher[^\r\n]*\][^\r\n]*e(?:Was|Permanently)Erased') {
+        throw "Watcher reported an erased-object error. See $testRoot\console.log"
+    }
     Get-Content -LiteralPath (Join-Path $testRoot 'incremental-leaders.txt')
 
     # A fresh process and a separate assembly with no Callout reference are

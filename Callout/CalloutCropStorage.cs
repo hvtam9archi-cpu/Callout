@@ -13,12 +13,12 @@ namespace Callout.Logic
         private const string SpatialFilterName = "SPATIAL";
         public static ObjectId GetSpatialFilterId(Transaction transaction, BlockReference block)
         {
-            if (block.ExtensionDictionary.IsNull) return ObjectId.Null;
-            var extension = (DBDictionary)transaction.GetObject(block.ExtensionDictionary, OpenMode.ForRead);
-            if (!extension.Contains(FilterDictionaryName)) return ObjectId.Null;
-            var filters = transaction.GetObject(extension.GetAt(FilterDictionaryName), OpenMode.ForRead) as DBDictionary;
-            if (filters == null) throw new InvalidOperationException("ACAD_FILTER của block không phải dictionary hợp lệ.");
-            return filters.Contains(SpatialFilterName) ? filters.GetAt(SpatialFilterName) : ObjectId.Null;
+            var extension = CalloutObjectAccess.Read<DBDictionary>(transaction, block.ExtensionDictionary, block.Database);
+            if (extension == null || !extension.Contains(FilterDictionaryName)) return ObjectId.Null;
+            var filters = CalloutObjectAccess.Read<DBDictionary>(transaction, extension.GetAt(FilterDictionaryName), block.Database);
+            if (filters == null || !filters.Contains(SpatialFilterName)) return ObjectId.Null;
+            ObjectId filterId = filters.GetAt(SpatialFilterName);
+            return CalloutObjectAccess.IsLive(filterId, block.Database) ? filterId : ObjectId.Null;
         }
 
         // A null set requests the one-time scan when a drawing is attached.
@@ -32,11 +32,11 @@ namespace Callout.Logic
                 var table = (BlockTable)transaction.GetObject(database.BlockTableId, OpenMode.ForRead);
                 foreach (ObjectId recordId in table)
                 {
-                    var record = (BlockTableRecord)transaction.GetObject(recordId, OpenMode.ForRead);
-                    if (record.IsFromExternalReference || record.IsFromOverlayReference) continue;
+                    var record = CalloutObjectAccess.Read<BlockTableRecord>(transaction, recordId, database);
+                    if (record == null || record.IsFromExternalReference || record.IsFromOverlayReference) continue;
                     foreach (ObjectId id in record)
                     {
-                        if (!id.IsErased && id.ObjectClass.IsDerivedFrom(blockReferenceClass)) blockIds.Add(id);
+                        if (CalloutObjectAccess.IsLive(id, database) && id.ObjectClass.IsDerivedFrom(blockReferenceClass)) blockIds.Add(id);
                     }
                 }
             }
@@ -48,8 +48,8 @@ namespace Callout.Logic
                     // SpatialFilter -> ACAD_FILTER -> extension dictionary -> block.
                     for (int depth = 0; depth < 4; depth++)
                     {
-                        if (id.IsNull || !id.IsValid || id.IsErased || id.Database != database) break;
-                        DBObject changed = transaction.GetObject(id, OpenMode.ForRead, false, true);
+                        DBObject changed = CalloutObjectAccess.Read<DBObject>(transaction, id, database);
+                        if (changed == null) break;
                         if (changed is BlockReference)
                         {
                             blockIds.Add(id);
@@ -63,9 +63,10 @@ namespace Callout.Logic
 
             foreach (ObjectId id in blockIds)
             {
-                var block = (BlockReference)transaction.GetObject(id, OpenMode.ForRead, false, true);
-                if (block.ExtensionDictionary.IsNull) continue;
-                var extension = (DBDictionary)transaction.GetObject(block.ExtensionDictionary, OpenMode.ForRead);
+                var block = CalloutObjectAccess.Read<BlockReference>(transaction, id, database);
+                if (block == null) continue;
+                var extension = CalloutObjectAccess.Read<DBDictionary>(transaction, block.ExtensionDictionary, database);
+                if (extension == null) continue;
                 // Only maintain clips registered by CT/CT1 or CTFIXCROP.
                 if (!extension.Contains(ReferencesKey)) continue;
                 EnsureCloneable(transaction, block, out bool changed);
@@ -80,17 +81,14 @@ namespace Callout.Logic
         public static bool EnsureCloneable(Transaction transaction, BlockReference blockReference, out bool changed)
         {
             changed = false;
-            if (blockReference.ExtensionDictionary.IsNull) return false;
-
-            var extensionDictionary = transaction.GetObject(blockReference.ExtensionDictionary,
-                OpenMode.ForRead, false, true) as DBDictionary;
+            if (!CalloutObjectAccess.IsLive(blockReference.ObjectId, blockReference.Database)) return false;
+            var extensionDictionary = CalloutObjectAccess.Read<DBDictionary>(transaction, blockReference.ExtensionDictionary, blockReference.Database);
             if (extensionDictionary == null || !extensionDictionary.Contains(FilterDictionaryName)) return false;
-            var filterDictionary = transaction.GetObject(extensionDictionary.GetAt(FilterDictionaryName),
-                OpenMode.ForRead, false, true) as DBDictionary;
+            var filterDictionary = CalloutObjectAccess.Read<DBDictionary>(transaction, extensionDictionary.GetAt(FilterDictionaryName), blockReference.Database);
             if (filterDictionary == null || !filterDictionary.Contains(SpatialFilterName)) return false;
 
             ObjectId spatialFilterId = filterDictionary.GetAt(SpatialFilterName);
-            var filter = transaction.GetObject(spatialFilterId, OpenMode.ForRead, false, true) as SpatialFilter;
+            var filter = CalloutObjectAccess.Read<SpatialFilter>(transaction, spatialFilterId, blockReference.Database);
             if (filter == null) return false;
 
             if (!extensionDictionary.TreatElementsAsHard)
@@ -117,8 +115,8 @@ namespace Callout.Logic
             Xrecord record = null;
             if (extensionDictionary.Contains(ReferencesKey))
             {
-                record = transaction.GetObject(extensionDictionary.GetAt(ReferencesKey), OpenMode.ForRead) as Xrecord;
-                if (record == null) throw new InvalidOperationException("Dữ liệu tham chiếu crop không hợp lệ.");
+                record = CalloutObjectAccess.Read<Xrecord>(transaction, extensionDictionary.GetAt(ReferencesKey), extensionDictionary.Database);
+                if (record == null) return false; // Explicitly removed metadata must stay removed.
                 using (ResultBuffer buffer = record.Data)
                 {
                     TypedValue[] values = buffer?.AsArray();

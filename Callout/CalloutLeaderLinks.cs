@@ -33,12 +33,12 @@ namespace Callout.Logic
             BlockTable table = (BlockTable)transaction.GetObject(database.BlockTableId, OpenMode.ForRead);
             foreach (ObjectId spaceId in table)
             {
-                BlockTableRecord space = (BlockTableRecord)transaction.GetObject(spaceId, OpenMode.ForRead);
-                if (!space.IsLayout) continue;
+                BlockTableRecord space = CalloutObjectAccess.Read<BlockTableRecord>(transaction, spaceId, database);
+                if (space == null || !space.IsLayout) continue;
                 foreach (ObjectId id in space)
                 {
                     if (!IsUsable(id, database)) continue;
-                    Polyline polyline = transaction.GetObject(id, OpenMode.ForRead) as Polyline;
+                    Polyline polyline = CalloutObjectAccess.Read<Polyline>(transaction, id, database);
                     if (polyline != null && Read(transaction, polyline, LeaderKey) != null) leaders.Add(id);
                 }
             }
@@ -52,9 +52,9 @@ namespace Callout.Logic
             foreach (ObjectId id in changedIds)
             {
                 if (!IsUsable(id, database)) continue;
-                Polyline polyline = transaction.GetObject(id, OpenMode.ForRead) as Polyline;
+                Polyline polyline = CalloutObjectAccess.Read<Polyline>(transaction, id, database);
                 if (polyline == null) continue;
-                BlockTableRecord space = transaction.GetObject(polyline.OwnerId, OpenMode.ForRead) as BlockTableRecord;
+                BlockTableRecord space = CalloutObjectAccess.Read<BlockTableRecord>(transaction, polyline.OwnerId, database);
                 if (space == null || !space.IsLayout) continue;
                 if (Read(transaction, polyline, LeaderKey) != null)
                 {
@@ -76,7 +76,7 @@ namespace Callout.Logic
             foreach (ObjectId id in leaders)
             {
                 if (!IsUsable(id, database)) continue;
-                Polyline leader = transaction.GetObject(id, OpenMode.ForRead) as Polyline;
+                Polyline leader = CalloutObjectAccess.Read<Polyline>(transaction, id, database);
                 if (leader == null) continue;
                 TypedValue[] data = Read(transaction, leader, LeaderKey);
                 if (leader.Closed || leader.NumberOfVertices < 2 || data == null || data.Length != 4 ||
@@ -96,7 +96,7 @@ namespace Callout.Logic
 
         private static Polyline UpdateDot(Transaction transaction, Polyline leader, ObjectId markerId, Point3d endpoint, double diameter)
         {
-            Polyline dot = IsUsable(markerId, leader.Database) ? transaction.GetObject(markerId, OpenMode.ForRead) as Polyline : null;
+            Polyline dot = CalloutObjectAccess.Read<Polyline>(transaction, markerId, leader.Database);
             TypedValue[] owner = dot == null ? null : Read(transaction, dot, OwnerKey);
             bool belongsToLeader = owner != null && owner.Length == 2 && VersionMatches(owner) &&
                 owner[1].TypeCode == (int)DxfCode.SoftPointerId && Equals(owner[1].Value, leader.ObjectId);
@@ -137,10 +137,9 @@ namespace Callout.Logic
 
         private static TypedValue[] Read(Transaction transaction, Entity owner, string key)
         {
-            if (owner.ExtensionDictionary.IsNull) return null;
-            DBDictionary dictionary = (DBDictionary)transaction.GetObject(owner.ExtensionDictionary, OpenMode.ForRead);
-            if (!dictionary.Contains(key)) return null;
-            Xrecord record = transaction.GetObject(dictionary.GetAt(key), OpenMode.ForRead) as Xrecord;
+            DBDictionary dictionary = CalloutObjectAccess.Read<DBDictionary>(transaction, owner.ExtensionDictionary, owner.Database);
+            if (dictionary == null || !dictionary.Contains(key)) return null;
+            Xrecord record = CalloutObjectAccess.Read<Xrecord>(transaction, dictionary.GetAt(key), owner.Database);
             if (record == null) return null;
             using (ResultBuffer buffer = record.Data) return buffer?.AsArray();
         }
@@ -181,7 +180,7 @@ namespace Callout.Logic
             values[0].TypeCode == (int)DxfCode.Int16 && Equals(values[0].Value, (short)1);
         private static bool IsMarkerPointer(TypedValue value) => value.TypeCode == (int)DxfCode.SoftPointerId ||
             value.TypeCode == (int)DxfCode.HardPointerId;
-        private static bool IsUsable(ObjectId id, Database database) => !id.IsNull && id.IsValid && !id.IsErased && id.Database == database;
+        private static bool IsUsable(ObjectId id, Database database) => CalloutObjectAccess.IsLive(id, database);
         private static bool IsLocked(Transaction transaction, ObjectId layerId) =>
             ((LayerTableRecord)transaction.GetObject(layerId, OpenMode.ForRead)).IsLocked;
     }

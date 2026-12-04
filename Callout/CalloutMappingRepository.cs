@@ -36,19 +36,19 @@ namespace Callout.Logic
         public static Dictionary<ObjectId, List<CalloutBubblePair>> Read(Database database, Transaction transaction)
         {
             var mappings = new Dictionary<ObjectId, List<CalloutBubblePair>>();
-            BlockTable table = (BlockTable)transaction.GetObject(database.BlockTableId, OpenMode.ForRead);
+            BlockTable table = CalloutObjectAccess.Read<BlockTable>(transaction, database.BlockTableId, database);
+            if (table == null) return mappings;
             foreach (ObjectId spaceId in table)
             {
-                BlockTableRecord space = (BlockTableRecord)transaction.GetObject(spaceId, OpenMode.ForRead);
-                if (!space.IsLayout) continue;
+                BlockTableRecord space = CalloutObjectAccess.Read<BlockTableRecord>(transaction, spaceId, database);
+                if (space == null || !space.IsLayout) continue;
                 foreach (ObjectId id in space)
                 {
-                    if (!IsUsable(id, database)) continue;
-                    BlockReference titleBubble = transaction.GetObject(id, OpenMode.ForRead, false, true) as BlockReference;
-                    if (titleBubble == null || titleBubble.ExtensionDictionary.IsNull) continue;
-                    DBDictionary dictionary = (DBDictionary)transaction.GetObject(titleBubble.ExtensionDictionary, OpenMode.ForRead);
-                    if (!dictionary.Contains(LinkKey)) continue;
-                    Xrecord record = transaction.GetObject(dictionary.GetAt(LinkKey), OpenMode.ForRead) as Xrecord;
+                    BlockReference titleBubble = CalloutObjectAccess.Read<BlockReference>(transaction, id, database);
+                    if (titleBubble == null) continue;
+                    DBDictionary dictionary = CalloutObjectAccess.Read<DBDictionary>(transaction, titleBubble.ExtensionDictionary, database);
+                    if (dictionary == null || !dictionary.Contains(LinkKey)) continue;
+                    Xrecord record = CalloutObjectAccess.Read<Xrecord>(transaction, dictionary.GetAt(LinkKey), database);
                     if (record == null) continue;
 
                     using (ResultBuffer data = record.Data)
@@ -59,11 +59,10 @@ namespace Callout.Logic
                             values[1].TypeCode != (int)DxfCode.SoftPointerId ||
                             values[2].TypeCode != (int)DxfCode.SoftPointerId ||
                             !(values[1].Value is ObjectId sourceId) || !(values[2].Value is ObjectId sourceBubbleId) ||
-                            !IsUsable(sourceId, database)) continue;
+                            !CalloutObjectAccess.IsLive(sourceId, database)) continue;
 
-                        if (!(transaction.GetObject(sourceId, OpenMode.ForRead, false, true) is BlockReference)) continue;
-                        if (!IsUsable(sourceBubbleId, database) ||
-                            !(transaction.GetObject(sourceBubbleId, OpenMode.ForRead, false, true) is BlockReference))
+                        if (CalloutObjectAccess.Read<BlockReference>(transaction, sourceId, database) == null) continue;
+                        if (CalloutObjectAccess.Read<BlockReference>(transaction, sourceBubbleId, database) == null)
                             sourceBubbleId = ObjectId.Null;
 
                         if (!mappings.TryGetValue(sourceId, out List<CalloutBubblePair> pairs))
@@ -78,9 +77,5 @@ namespace Callout.Logic
             return mappings;
         }
 
-        private static bool IsUsable(ObjectId id, Database database)
-        {
-            return !id.IsNull && id.IsValid && !id.IsErased && id.Database == database;
-        }
     }
 }

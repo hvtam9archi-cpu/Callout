@@ -39,6 +39,7 @@ namespace Callout.NativeTests
                 RunCase(output, "elevated", Matrix3d.Displacement(new Vector3d(120, -300, 180)), false);
                 RunSameDrawingCopyCase(output);
                 RunReplacedFilterCase(output);
+                ErasedReferenceTests.Run(output);
                 AnnotationTests.Run(output);
                 LeaderLinkTests.RunSideDatabaseTests(output);
                 PortableDrawingFixture.Create(output);

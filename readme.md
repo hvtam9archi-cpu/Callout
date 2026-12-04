@@ -72,6 +72,8 @@ Liên kết đầu tròn mới dùng soft pointer để các đối tượng đ�
 
 Bộ theo dõi chỉ quét liên kết khi gắn vào bản vẽ; sau đó xử lý polyline/đầu tròn vừa thay đổi, gộp các thay đổi trùng trong một lệnh. Khi không có thay đổi chờ xử lý, Idle thoát ngay; cập nhật lỗi không bị thử lại liên tục ở mỗi lần Idle. Các tối ưu này giảm công việc nền, không phải cam kết thời gian xử lý cho mọi kích thước DWG hoặc mọi cấu hình máy.
 
+Watcher kiểm tra cả trạng thái xóa của đối tượng và chuỗi owner trước khi mở ID. Dictionary/Xrecord/filter có owner đã xóa được bỏ qua, tránh `eWasErased` khi `QSAVE` hoặc đồng bộ sau chỉnh sửa. Tham chiếu lỗi không chặn các đường nối/crop còn hợp lệ; metadata và XClip bị xóa chủ động không bị khôi phục. Đầu tròn bị xóa riêng vẫn được tạo lại khi đường nối còn liên kết hợp lệ.
+
 ## Chỉnh polyline nối bằng tay
 
 Đường nối của `CT` gồm một polyline và hai polyline tròn được liên kết với vertex đầu/cuối:
@@ -180,6 +182,8 @@ Các ca kiểm thử native bao gồm:
 - Loại khung/annotation/layer ẩn khỏi dim, kiểm tra entity native DRA/DDI/DAL, chân dim trên hình học, bán kính gần nhau, tỷ lệ/mirror, bulge, ellipse quay/scale không đều và đối tượng bị cắt.
 - Đặt tám bubble liên tiếp với vật cản lồng trong block và số tờ trống/có chữ; kiểm tra khoảng cách, attribute, cao độ và hai đầu đường nối. File `annotation-bubble-layout.dwg` được lưu trong thư mục kết quả kiểm thử.
 - Sửa vertex đầu/cuối, thêm vertex giữa và cập nhật hai đầu tròn.
+- Đồng bộ khi block/owner, dictionary, Xrecord hoặc đầu tròn đã xóa; kiểm tra đối tượng con bị xóa theo owner, không phục hồi crop đã xóa và vẫn cập nhật các liên kết còn tốt.
+- `SAVEAS` và ba lần `QSAVE` thật trên DWG tạm có dictionary đường nối đã xóa; kiểm tra không còn báo `eWasErased`, liên kết tốt vẫn cập nhật và dữ liệu đã xóa không được phục hồi.
 - Copy riêng đường nối, copy cả bộ đối tượng và WBLOCK sang database khác.
 - Lưu/mở liên kết đầu tròn, callback cập nhật sau lệnh và Undo/Redo.
 - Chuyển liên kết đầu tròn cũ từ hard pointer sang soft pointer.
@@ -203,6 +207,7 @@ Các ca mới về XClip, lệnh CT/CT1, Undo/Redo và phiên không nạp Callo
 | `CalloutLeaderLinks.cs` | Lưu liên kết và đồng bộ đầu tròn theo vertex. |
 | `CalloutCropStorage.cs` | Lưu tham chiếu bền vững tới spatial filter. |
 | `CalloutMappingRepository.cs` | Lưu/đọc liên kết bubble `CT1` trong DWG. |
+| `CalloutObjectAccess.cs` | Kiểm tra ID/owner còn sống và đọc an toàn tham chiếu watcher. |
 | `CalloutServices.cs` | Cấu hình phiên làm việc và watcher cập nhật đối tượng. |
 | `CalloutHelpers.cs` | Helper block, attribute, layer, style và title block. |
 | `RibbonSetup.cs` | Lifecycle plugin và Ribbon. |
