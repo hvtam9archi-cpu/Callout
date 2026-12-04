@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.DatabaseServices.Filters;
-using Autodesk.AutoCAD.Geometry;
 using Application = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace Callout.Services
@@ -19,6 +18,7 @@ namespace Callout.Services
     {
         private static bool _initialized = false;
         private static bool _isUpdating = false;
+        private static readonly Dictionary<Database, CalloutPositionalUpdates> _positions = new Dictionary<Database, CalloutPositionalUpdates>();
         private static readonly HashSet<Database> _pendingDatabases = new HashSet<Database>();
         private static readonly HashSet<Database> _pendingLeaderDatabases = new HashSet<Database>();
         private static readonly Dictionary<Database, HashSet<ObjectId>> _changedLeaderIds = new Dictionary<Database, HashSet<ObjectId>>();
@@ -72,6 +72,7 @@ namespace Callout.Services
                     WriteError("Detach", ex);
                 }
             }
+            _positions.Clear();
             _pendingDatabases.Clear();
             _pendingLeaderDatabases.Clear();
             _changedLeaderIds.Clear();
@@ -82,10 +83,10 @@ namespace Callout.Services
 
         public static void TriggerManualUpdate()
         {
-            Document document = Application.DocumentManager.MdiActiveDocument;
-            if (document != null && !document.Database.IsDisposed)
+            foreach (var entry in _positions)
             {
-                _pendingDatabases.Add(document.Database);
+                entry.Value.Refresh();
+                if (entry.Value.HasWork) _pendingDatabases.Add(entry.Key);
             }
         }
 
@@ -106,6 +107,7 @@ namespace Callout.Services
             try
             {
                 DetachFromDocument(e.Document);
+                _positions.Remove(e.Document.Database);
                 _pendingDatabases.Remove(e.Document.Database);
                 _pendingLeaderDatabases.Remove(e.Document.Database);
                 _changedLeaderIds.Remove(e.Document.Database);
@@ -123,9 +125,13 @@ namespace Callout.Services
             doc.Database.ObjectAppended += Database_ObjectModified;
             doc.Database.ObjectModified += Database_ObjectModified;
             doc.Database.ObjectReappended += Database_ObjectModified;
+            doc.Database.ObjectErased += Database_ObjectErased;
             doc.CommandEnded += Document_CommandFinished;
             doc.CommandCancelled += Document_CommandFinished;
             doc.CommandFailed += Document_CommandFinished;
+            var positions = new CalloutPositionalUpdates();
+            _positions[doc.Database] = positions;
+            if (positions.HasWork) _pendingDatabases.Add(doc.Database);
             _pendingLeaderDatabases.Add(doc.Database);
             _pendingCropDatabases.Add(doc.Database);
         }
@@ -135,6 +141,7 @@ namespace Callout.Services
             doc.Database.ObjectAppended -= Database_ObjectModified;
             doc.Database.ObjectModified -= Database_ObjectModified;
             doc.Database.ObjectReappended -= Database_ObjectModified;
+            doc.Database.ObjectErased -= Database_ObjectErased;
             doc.CommandEnded -= Document_CommandFinished;
             doc.CommandCancelled -= Document_CommandFinished;
             doc.CommandFailed -= Document_CommandFinished;
@@ -146,49 +153,40 @@ namespace Callout.Services
             {
                 if (_isUpdating) return;
 
-                if (e.DBObject is BlockReference || e.DBObject is SpatialFilter || e.DBObject is DBDictionary)
-                {
-                    Database cropDatabase = sender as Database;
-                    ObjectId id = e.DBObject.ObjectId;
-                    if (cropDatabase != null && !cropDatabase.IsDisposed && !id.IsNull)
-                    {
-                        if (!_changedCropIds.TryGetValue(cropDatabase, out var ids))
-                        {
-                            ids = new HashSet<ObjectId>();
-                            _changedCropIds.Add(cropDatabase, ids);
-                        }
-                        ids.Add(id);
-                    }
-                }
-
-                if (e.DBObject is Polyline)
-                {
-                    Database leaderDatabase = sender as Database;
-                    if (leaderDatabase != null && !leaderDatabase.IsDisposed && !e.DBObject.ObjectId.IsNull)
-                    {
-                        if (!_changedLeaderIds.TryGetValue(leaderDatabase, out var ids))
-                        {
-                            ids = new HashSet<ObjectId>();
-                            _changedLeaderIds.Add(leaderDatabase, ids);
-                        }
-                        ids.Add(e.DBObject.ObjectId);
-                    }
-                    return;
-                }
-
-                if (e.DBObject is BlockReference || e.DBObject is AttributeReference)
-                {
-                    Database database = sender as Database;
-                    if (database != null && !database.IsDisposed)
-                    {
-                        _pendingDatabases.Add(database);
-                    }
-                }
+                var database = sender as Database;
+                DBObject obj = e.DBObject;
+                if (database == null || database.IsDisposed || obj.ObjectId.IsNull) return;
+                if (obj is SpatialFilter || obj is DBDictionary ||
+                    (obj is BlockReference block && !block.ExtensionDictionary.IsNull))
+                    QueueId(_changedCropIds, database, obj.ObjectId);
+                if (obj is Polyline polyline && !polyline.ExtensionDictionary.IsNull)
+                    QueueId(_changedLeaderIds, database, obj.ObjectId);
+                QueuePosition(database, obj);
             }
             catch (Exception ex)
             {
                 WriteError("ObjectModified", ex);
             }
+        }
+
+        private static void Database_ObjectErased(object sender, ObjectErasedEventArgs e)
+        {
+            if (_isUpdating || !CalloutPositionalUpdates.IsConfigured || !(sender is Database database)) return;
+            try { QueuePosition(database, e.DBObject, e.Erased); }
+            catch (Exception ex) { WriteError("ObjectErased", ex); }
+        }
+
+        private static void QueuePosition(Database database, DBObject obj, bool erased = false)
+        {
+            if (!CalloutPositionalUpdates.IsConfigured || !_positions.TryGetValue(database, out var positions)) return;
+            positions.Queue(obj, erased);
+            if (positions.HasWork) _pendingDatabases.Add(database);
+        }
+
+        private static void QueueId(Dictionary<Database, HashSet<ObjectId>> queues, Database database, ObjectId id)
+        {
+            if (!queues.TryGetValue(database, out var ids)) queues[database] = ids = new HashSet<ObjectId>();
+            ids.Add(id);
         }
 
         private static void Application_Idle(object sender, EventArgs e)
@@ -205,30 +203,7 @@ namespace Callout.Services
                 }
 
                 SynchronizePendingObjects(doc);
-                if (!_pendingDatabases.Contains(doc.Database)) return;
-
-                if (string.IsNullOrEmpty(CalloutConfig.TitleBlockName) || string.IsNullOrEmpty(CalloutConfig.SheetNumberTag))
-                {
-                    _pendingDatabases.Remove(doc.Database);
-                    return;
-                }
-
-                _isUpdating = true;
-                try
-                {
-                    UpdateCalloutsPositional(doc);
-                }
-                catch (Exception ex)
-                {
-                    WriteError("Idle update", ex);
-                }
-                finally
-                {
-                    // A failed update must not retry on every Idle tick. A new
-                    // edit or explicit refresh can queue another attempt.
-                    _pendingDatabases.Remove(doc.Database);
-                    _isUpdating = false;
-                }
+                SynchronizePositions(doc);
             }
             catch (Exception ex)
             {
@@ -256,11 +231,24 @@ namespace Callout.Services
                     _pendingLeaderDatabases.Remove(document.Database);
                     _changedLeaderIds.Remove(document.Database);
                     _pendingDatabases.Remove(document.Database);
+                    if (_positions.TryGetValue(document.Database, out var undoPositions)) undoPositions.DeferUndoChanges();
                     _pendingCropDatabases.Remove(document.Database);
                     _changedCropIds.Remove(document.Database);
                     return;
                 }
                 SynchronizePendingObjects(document);
+                if (string.Equals(command, "BCLOSE", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(command, "REFCLOSE", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(command, "RENAME", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(command, "-RENAME", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (CalloutPositionalUpdates.IsConfigured && _positions.TryGetValue(document.Database, out var positions))
+                    {
+                        positions.Refresh();
+                        _pendingDatabases.Add(document.Database);
+                    }
+                }
+                SynchronizePositions(document);
             }
             catch (Exception ex)
             {
@@ -309,78 +297,26 @@ namespace Callout.Services
             }
         }
 
-        private static void UpdateCalloutsPositional(Document doc)
+        private static void SynchronizePositions(Document doc)
         {
-            using (DocumentLock docLock = doc.LockDocument())
-            using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
+            Database database = doc.Database;
+            if (!_pendingDatabases.Remove(database) || !_positions.TryGetValue(database, out var positions) || !positions.HasWork) return;
+            _isUpdating = true;
+            try
             {
-                var mappings = Callout.Logic.CalloutCoreLogic.GetCalloutMappings(doc.Database, tr);
-                var titleBlocksBySpace = new Dictionary<ObjectId, List<Tuple<Extents3d, string, double?>>>();
-                foreach (var pairs in mappings.Values)
+                using (DocumentLock docLock = doc.LockDocument())
+                using (Transaction transaction = database.TransactionManager.StartTransaction())
                 {
-                    foreach (var pair in pairs)
-                    {
-                        BlockReference titleBubble = (BlockReference)tr.GetObject(pair.TitleBubbleId, OpenMode.ForRead);
-                        BlockReference sourceBubble = pair.SourceBubbleId.IsNull ? null :
-                            tr.GetObject(pair.SourceBubbleId, OpenMode.ForRead) as BlockReference;
-                        var target = FindTitleBlock(tr, titleBubble, titleBlocksBySpace);
-                        if (target != null)
-                        {
-                            UpdateSheet(tr, titleBubble, target.Item2);
-                            if (sourceBubble != null) UpdateSheet(tr, sourceBubble, target.Item2);
-                            UpdateScale(titleBubble, target.Item3);
-                        }
-
-                        if (sourceBubble != null)
-                        {
-                            var source = FindTitleBlock(tr, sourceBubble, titleBlocksBySpace);
-                            if (source != null) UpdateScale(sourceBubble, source.Item3);
-                        }
-                    }
+                    positions.Process(database, transaction);
+                    transaction.Commit();
                 }
-                tr.Commit();
             }
-        }
-
-        private static Tuple<Extents3d, string, double?> FindTitleBlock(
-            Transaction transaction,
-            BlockReference bubble,
-            Dictionary<ObjectId, List<Tuple<Extents3d, string, double?>>> titleBlocksBySpace)
-        {
-            // Each space has an independent coordinate system. Never compare a
-            // ModelSpace bubble with a title block in the active paper layout.
-            if (!titleBlocksBySpace.TryGetValue(bubble.OwnerId, out var titleBlocks))
+            catch (Exception ex)
             {
-                titleBlocks = CalloutHelpers.ReadTitleBlocks(transaction, bubble.OwnerId);
-                titleBlocksBySpace.Add(bubble.OwnerId, titleBlocks);
+                positions.Refresh();
+                WriteError("Update CT1 sheet and scale", ex);
             }
-
-            Point3d position = bubble.Position;
-            foreach (var titleBlock in titleBlocks)
-            {
-                Extents3d extents = titleBlock.Item1;
-                if (position.X >= extents.MinPoint.X && position.X <= extents.MaxPoint.X &&
-                    position.Y >= extents.MinPoint.Y && position.Y <= extents.MaxPoint.Y) return titleBlock;
-            }
-            return null;
-        }
-
-        private static void UpdateSheet(Transaction transaction, BlockReference bubble, string sheet)
-        {
-            if (sheet == null || CalloutHelpers.GetAttributeValue(transaction, bubble, "SHEETNUMBER") == sheet) return;
-            if (!bubble.IsWriteEnabled) bubble.UpgradeOpen();
-            CalloutHelpers.SetAttributeValue(transaction, bubble, "SHEETNUMBER", sheet);
-        }
-
-        private static void UpdateScale(BlockReference bubble, double? targetScale)
-        {
-            if (!targetScale.HasValue) return;
-            double currentScale = Math.Abs(bubble.ScaleFactors.X);
-            if (currentScale <= 0.0 || Math.Abs(currentScale - targetScale.Value) <= 0.001) return;
-            if (!bubble.IsWriteEnabled) bubble.UpgradeOpen();
-            // TransformBy also transforms the attached attributes, preserving
-            // mirrored signs, insertion point and existing proportions.
-            bubble.TransformBy(Matrix3d.Scaling(targetScale.Value / currentScale, bubble.Position));
+            finally { _isUpdating = false; }
         }
 
         private static void WriteError(string operation, Exception exception)

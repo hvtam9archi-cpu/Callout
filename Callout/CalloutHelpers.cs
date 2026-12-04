@@ -20,8 +20,7 @@ namespace Callout.Services
         {
             foreach (ObjectId attId in blockRef.AttributeCollection)
             {
-                if (attId.IsErased) continue;
-                AttributeReference attRef = transaction.GetObject(attId, OpenMode.ForRead, false, true) as AttributeReference;
+                var attRef = Callout.Logic.CalloutObjectAccess.Read<AttributeReference>(transaction, attId, blockRef.Database);
                 if (attRef != null && attRef.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase))
                 {
                     return attRef.TextString;
@@ -37,11 +36,14 @@ namespace Callout.Services
         {
             foreach (ObjectId attId in blockRef.AttributeCollection)
             {
-                if (attId.IsErased) continue;
-                AttributeReference attRef = transaction.GetObject(attId, OpenMode.ForWrite) as AttributeReference;
+                var attRef = Callout.Logic.CalloutObjectAccess.Read<AttributeReference>(transaction, attId, blockRef.Database);
                 if (attRef != null && attRef.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase))
                 {
-                    attRef.TextString = value;
+                    if (attRef.TextString != value && !Callout.Logic.CalloutObjectAccess.IsLayerLocked(transaction, attRef))
+                    {
+                        if (!attRef.IsWriteEnabled) attRef.UpgradeOpen();
+                        attRef.TextString = value;
+                    }
                     return;
                 }
             }
@@ -73,8 +75,8 @@ namespace Callout.Services
             BlockTableRecord currentSpace = transaction.GetObject(database.CurrentSpaceId, OpenMode.ForRead) as BlockTableRecord;
             foreach (ObjectId id in currentSpace)
             {
-                if (id.IsErased) continue;
-                BlockReference blk = transaction.GetObject(id, OpenMode.ForRead) as BlockReference;
+                if (!Callout.Logic.CalloutObjectAccess.IsClass(id, database, Callout.Logic.CalloutObjectAccess.BlockReferenceClass)) continue;
+                var blk = Callout.Logic.CalloutObjectAccess.Read<BlockReference>(transaction, id, database);
                 if (blk != null)
                 {
                     string bName = GetEffectiveBlockName(transaction, blk);
@@ -287,13 +289,10 @@ namespace Callout.Services
             {
                 if (blockTable.Has(blockName)) return blockTable[blockName];
 
-                object previousDimBlock = null;
-                bool systemVariableChanged = false;
+                ObjectId previousDimBlock = database.Dimblk;
                 try
                 {
-                    previousDimBlock = Application.GetSystemVariable("DIMBLK");
                     Application.SetSystemVariable("DIMBLK", blockName);
-                    systemVariableChanged = true;
                     if (blockTable.Has(blockName)) return blockTable[blockName];
                 }
                 catch (Exception ex)
@@ -303,18 +302,9 @@ namespace Callout.Services
                 }
                 finally
                 {
-                    if (systemVariableChanged && previousDimBlock != null)
-                    {
-                        try
-                        {
-                            Application.SetSystemVariable("DIMBLK", previousDimBlock);
-                        }
-                        catch (Exception ex)
-                        {
-                            Application.DocumentManager.MdiActiveDocument?.Editor
-                                .WriteMessage($"\n[Cảnh báo] Không khôi phục được DIMBLK: {ex.Message}");
-                        }
-                    }
+                    // The default closed filled arrow is ObjectId.Null. Its empty
+                    // system-variable string cannot be passed back to SetSystemVariable.
+                    if (database.Dimblk != previousDimBlock) database.Dimblk = previousDimBlock;
                 }
                 return ObjectId.Null;
             }

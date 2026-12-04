@@ -44,37 +44,46 @@ namespace Callout.Logic
                 if (space == null || !space.IsLayout) continue;
                 foreach (ObjectId id in space)
                 {
-                    BlockReference titleBubble = CalloutObjectAccess.Read<BlockReference>(transaction, id, database);
-                    if (titleBubble == null) continue;
-                    DBDictionary dictionary = CalloutObjectAccess.Read<DBDictionary>(transaction, titleBubble.ExtensionDictionary, database);
-                    if (dictionary == null || !dictionary.Contains(LinkKey)) continue;
-                    Xrecord record = CalloutObjectAccess.Read<Xrecord>(transaction, dictionary.GetAt(LinkKey), database);
-                    if (record == null) continue;
-
-                    using (ResultBuffer data = record.Data)
+                    if (!CalloutObjectAccess.IsClass(id, database, CalloutObjectAccess.BlockReferenceClass)) continue;
+                    var titleBubble = CalloutObjectAccess.Read<BlockReference>(transaction, id, database);
+                    if (!TryRead(transaction, titleBubble, out ObjectId sourceId, out CalloutBubblePair pair) ||
+                        CalloutObjectAccess.Read<BlockReference>(transaction, sourceId, database) == null) continue;
+                    if (!mappings.TryGetValue(sourceId, out List<CalloutBubblePair> pairs))
                     {
-                        TypedValue[] values = data?.AsArray();
-                        if (values == null || values.Length != 3 ||
-                            values[0].TypeCode != (int)DxfCode.Int16 || !Equals(values[0].Value, (short)1) ||
-                            values[1].TypeCode != (int)DxfCode.SoftPointerId ||
-                            values[2].TypeCode != (int)DxfCode.SoftPointerId ||
-                            !(values[1].Value is ObjectId sourceId) || !(values[2].Value is ObjectId sourceBubbleId) ||
-                            !CalloutObjectAccess.IsLive(sourceId, database)) continue;
-
-                        if (CalloutObjectAccess.Read<BlockReference>(transaction, sourceId, database) == null) continue;
-                        if (CalloutObjectAccess.Read<BlockReference>(transaction, sourceBubbleId, database) == null)
-                            sourceBubbleId = ObjectId.Null;
-
-                        if (!mappings.TryGetValue(sourceId, out List<CalloutBubblePair> pairs))
-                        {
-                            pairs = new List<CalloutBubblePair>();
-                            mappings.Add(sourceId, pairs);
-                        }
-                        pairs.Add(new CalloutBubblePair { SourceBubbleId = sourceBubbleId, TitleBubbleId = id });
+                        pairs = new List<CalloutBubblePair>();
+                        mappings.Add(sourceId, pairs);
                     }
+                    if (CalloutObjectAccess.Read<BlockReference>(transaction, pair.SourceBubbleId, database) == null)
+                        pair.SourceBubbleId = ObjectId.Null;
+                    pairs.Add(pair);
                 }
             }
             return mappings;
+        }
+
+        internal static bool TryRead(Transaction transaction, BlockReference titleBubble, out ObjectId sourceId,
+            out CalloutBubblePair pair)
+        {
+            sourceId = ObjectId.Null;
+            pair = null;
+            if (titleBubble == null) return false;
+            Database database = titleBubble.Database;
+            var dictionary = CalloutObjectAccess.Read<DBDictionary>(transaction, titleBubble.ExtensionDictionary, database);
+            if (dictionary == null || !dictionary.Contains(LinkKey)) return false;
+            var record = CalloutObjectAccess.Read<Xrecord>(transaction, dictionary.GetAt(LinkKey), database);
+            if (record == null) return false;
+            using (ResultBuffer data = record.Data)
+            {
+                TypedValue[] values = data?.AsArray();
+                if (values == null || values.Length != 3 ||
+                    values[0].TypeCode != (int)DxfCode.Int16 || !Equals(values[0].Value, (short)1) ||
+                    values[1].TypeCode != (int)DxfCode.SoftPointerId ||
+                    values[2].TypeCode != (int)DxfCode.SoftPointerId ||
+                    !(values[1].Value is ObjectId source) || !(values[2].Value is ObjectId sourceBubble)) return false;
+                sourceId = source;
+                pair = new CalloutBubblePair { TitleBubbleId = titleBubble.ObjectId, SourceBubbleId = sourceBubble };
+                return true;
+            }
         }
 
     }

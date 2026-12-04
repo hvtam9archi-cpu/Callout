@@ -70,7 +70,7 @@ Khi copy sang DWG khác, chọn cả block chi tiết, viền, dimension, annota
 
 Liên kết đầu tròn mới dùng soft pointer để các đối tượng được clone đúng vào không gian bản vẽ đích. Bản mới vẫn đọc hard pointer của liên kết cũ và chuyển đổi khi đồng bộ trên layer không khóa. Với DWG cũ, mở bằng bản plugin mới rồi lưu trước khi bàn giao; mở khóa layer đường nối nếu cần chuyển đổi liên kết. Xref, ảnh và font của bản vẽ nguồn vẫn cần được mang theo bằng quy trình bàn giao bản vẽ thông thường.
 
-Bộ theo dõi chỉ quét liên kết khi gắn vào bản vẽ; sau đó xử lý polyline/đầu tròn vừa thay đổi, gộp các thay đổi trùng trong một lệnh. Khi không có thay đổi chờ xử lý, Idle thoát ngay; cập nhật lỗi không bị thử lại liên tục ở mỗi lần Idle. Các tối ưu này giảm công việc nền, không phải cam kết thời gian xử lý cho mọi kích thước DWG hoặc mọi cấu hình máy.
+Bộ theo dõi quét liên kết đường nối và crop khi gắn vào bản vẽ, sau đó xử lý theo ID thay đổi. Khi CT2 đã cấu hình, watcher lập danh sách khung và liên kết CT1 theo bản vẽ. Chỉnh block hoặc attribute thường không quét lại layout. Khi có thay đổi liên quan, watcher cập nhật từ danh sách đã lập và chỉ ghi giá trị thực sự thay đổi trên layer có thể chỉnh sửa. Danh sách được lập lại khi đổi cấu hình, làm mới thủ công hoặc đóng trình chỉnh sửa định nghĩa block. Các thay đổi lặp lại trong cùng lệnh được gộp. Khi hàng đợi trống, Idle thoát ngay.
 
 Watcher kiểm tra cả trạng thái xóa của đối tượng và chuỗi owner trước khi mở ID. Dictionary/Xrecord/filter có owner đã xóa được bỏ qua, tránh `eWasErased` khi `QSAVE` hoặc đồng bộ sau chỉnh sửa. Tham chiếu lỗi không chặn các đường nối/crop còn hợp lệ; metadata và XClip bị xóa chủ động không bị khôi phục. Đầu tròn bị xóa riêng vẫn được tạo lại khi đường nối còn liên kết hợp lệ.
 
@@ -184,6 +184,8 @@ Các ca kiểm thử native bao gồm:
 - Sửa vertex đầu/cuối, thêm vertex giữa và cập nhật hai đầu tròn.
 - Đồng bộ khi block/owner, dictionary, Xrecord hoặc đầu tròn đã xóa; kiểm tra đối tượng con bị xóa theo owner, không phục hồi crop đã xóa và vẫn cập nhật các liên kết còn tốt.
 - `SAVEAS` và ba lần `QSAVE` thật trên DWG tạm có dictionary đường nối đã xóa; kiểm tra không còn báo `eWasErased`, liên kết tốt vẫn cập nhật và dữ liệu đã xóa không được phục hồi.
+- Với 25.000 block và 25.000 polyline thường, sửa khung CT2 vẫn cập nhật số tờ và tỷ lệ CT1, Undo/Redo và QSAVE giữ đúng kết quả. Sửa block và attribute thường trùng tên tag không kích hoạt cập nhật bubble.
+- Kiểm tra CT giữ `DIMBLK` của bản vẽ và lệnh `CTFIXCROP` chạy được trên fixture XClip.
 - Copy riêng đường nối, copy cả bộ đối tượng và WBLOCK sang database khác.
 - Lưu/mở liên kết đầu tròn, callback cập nhật sau lệnh và Undo/Redo.
 - Chuyển liên kết đầu tròn cũ từ hard pointer sang soft pointer.

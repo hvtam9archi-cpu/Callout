@@ -28,6 +28,55 @@ namespace Callout.Logic
             public readonly List<Edge> Edges = new List<Edge>();
             public readonly List<RoundFeature> Rounds = new List<RoundFeature>();
             public readonly List<Point3d> LinearAnchors = new List<Point3d>();
+            public readonly PointPairIndex<RoundFeature> RoundIndex = new PointPairIndex<RoundFeature>();
+        }
+
+        // The cells only shortlist candidates. Check the original coordinates and tolerance
+        // before treating two features as equal, including features on opposite sides of a cell.
+        private sealed class PointCells<T> where T : new()
+        {
+            private readonly Dictionary<(double X, double Y, double Z), T> cells =
+                new Dictionary<(double X, double Y, double Z), T>();
+
+            public T GetOrAdd(Point3d point)
+            {
+                var key = CellKey(point);
+                if (!cells.TryGetValue(key, out T value))
+                {
+                    value = new T();
+                    cells.Add(key, value);
+                }
+                return value;
+            }
+
+            public IEnumerable<T> Neighbors(Point3d point)
+            {
+                if (cells.Count == 0) yield break;
+                var key = CellKey(point);
+                for (int x = -1; x <= 1; x++)
+                    for (int y = -1; y <= 1; y++)
+                        for (int z = -1; z <= 1; z++)
+                            if (cells.TryGetValue((key.X + x, key.Y + y, key.Z + z), out T value)) yield return value;
+            }
+
+            private static (double X, double Y, double Z) CellKey(Point3d p) =>
+                (Cell(p.X), Cell(p.Y), Cell(p.Z));
+        }
+
+        // Index both positions so many edges sharing one endpoint, or many concentric
+        // round features, cannot force comparisons against all preceding features.
+        private sealed class PointPairIndex<T>
+        {
+            private readonly PointCells<PointCells<List<T>>> firstCells = new PointCells<PointCells<List<T>>>();
+
+            public void Add(Point3d first, Point3d second, T value) => firstCells.GetOrAdd(first).GetOrAdd(second).Add(value);
+
+            public IEnumerable<T> Neighbors(Point3d first, Point3d second)
+            {
+                foreach (var secondCells in firstCells.Neighbors(first))
+                    foreach (var values in secondCells.Neighbors(second))
+                        foreach (T value in values) yield return value;
+            }
         }
 
         public static double Create(BlockReference source, Curve boundary, IReadOnlyList<Point3d> boundaryPoints,
@@ -59,14 +108,7 @@ namespace Callout.Logic
             };
 
             // Same radius means the same actual size, independent of plotted text scale.
-            var groups = new List<List<RoundFeature>>();
-            foreach (RoundFeature item in features.Rounds)
-            {
-                var group = groups.FirstOrDefault(g => g[0].IsCircle == item.IsCircle &&
-                    Near(g[0].Radius, item.Radius));
-                if (group == null) groups.Add(new List<RoundFeature> { item });
-                else group.Add(item);
-            }
+            var groups = GroupByRadius(features.Rounds);
             foreach (var group in groups)
             {
                 RoundFeature item = group[0];
@@ -83,11 +125,12 @@ namespace Callout.Logic
             }
 
             var anchors = new List<Point3d>(features.LinearAnchors);
-            var usedEdges = new List<Edge>();
+            var usedEdges = new PointPairIndex<Edge>();
             foreach (Edge edge in features.Edges)
             {
-                if (usedEdges.Any(e => SameEdge(e, edge))) continue;
-                usedEdges.Add(edge);
+                if (usedEdges.Neighbors(edge.Start, edge.End).Any(e => SameEdge(e, edge)) ||
+                    usedEdges.Neighbors(edge.End, edge.Start).Any(e => SameEdge(e, edge))) continue;
+                usedEdges.Add(edge.Start, edge.End, edge);
                 Vector3d direction = edge.End - edge.Start;
                 if (Math.Abs(direction.X) <= Tolerance || Math.Abs(direction.Y) <= Tolerance)
                 {
@@ -108,6 +151,36 @@ namespace Callout.Logic
             CreateChain(anchors, true, above ? top : bottom, above ? 1 : -1, scale, append);
             CreateChain(anchors, false, toRight ? right : left, toRight ? 1 : -1, scale, append);
             return lowest < bottom ? bottom - lowest + 2 * scale : 0;
+        }
+
+        private static List<List<RoundFeature>> GroupByRadius(List<RoundFeature> rounds)
+        {
+            var groups = new List<List<RoundFeature>>();
+            var cells = new Dictionary<(bool IsCircle, double Cell), List<int>>();
+            foreach (RoundFeature item in rounds)
+            {
+                double cell = Cell(RadiusMetric(item.Radius));
+                int firstMatch = groups.Count;
+                for (int offset = -1; offset <= 1; offset++)
+                {
+                    if (!cells.TryGetValue((item.IsCircle, cell + offset), out List<int> neighbors)) continue;
+                    foreach (int index in neighbors)
+                        if (index < firstMatch && Near(groups[index][0].Radius, item.Radius)) firstMatch = index;
+                }
+                if (firstMatch < groups.Count)
+                {
+                    groups[firstMatch].Add(item);
+                    continue;
+                }
+                if (!cells.TryGetValue((item.IsCircle, cell), out List<int> matches))
+                {
+                    matches = new List<int>();
+                    cells.Add((item.IsCircle, cell), matches);
+                }
+                matches.Add(groups.Count);
+                groups.Add(new List<RoundFeature> { item });
+            }
+            return groups;
         }
 
         private static void CreateChain(List<Point3d> anchors, bool horizontal, double reference,
@@ -207,14 +280,16 @@ namespace Callout.Logic
                 result.Edges.Add(new Edge { Start = a.TransformBy(final), End = b.TransformBy(final) });
                 return;
             }
-            var samples = new List<Point3d>();
+            double startParameter = curve.StartParam;
+            double endParameter = curve.EndParam;
+            ClipPoint previous = default;
             for (int i = 0; i <= 144; i++)
             {
-                Point3d p = curve.GetPointAtParameter(curve.StartParam + (curve.EndParam - curve.StartParam) * i / 144).TransformBy(matrix);
+                Point3d p = curve.GetPointAtParameter(startParameter + (endParameter - startParameter) * i / 144).TransformBy(matrix);
                 if (!Inside(p, boundary, clip)) return; // Never dimension a partly clipped arc/hole.
-                if (samples.Count > 0 && clip.GetBoundaryParameters(new ClipPoint(samples.Last().X, samples.Last().Y),
-                    new ClipPoint(p.X, p.Y)).Count > 0) return;
-                samples.Add(p);
+                var current = new ClipPoint(p.X, p.Y);
+                if (i > 0 && clip.GetBoundaryParameters(previous, current).Count > 0) return;
+                previous = current;
             }
             Matrix3d total = final * matrix;
             // Test circularity in the curve's own plane (including reflection and planar scaling).
@@ -230,13 +305,16 @@ namespace Callout.Logic
                 return;
             }
             Point3d center = (curve is Circle circle ? circle.Center : ((Arc)curve).Center).TransformBy(total);
-            Point3d chord = curve.GetPointAtParameter((curve.StartParam + curve.EndParam) / 2).TransformBy(total);
+            Point3d chord = curve.GetPointAtParameter((startParameter + endParameter) / 2).TransformBy(total);
             double radius = center.DistanceTo(chord);
             if (radius <= Tolerance) return;
             var round = new RoundFeature { Center = center, Chord = chord, Opposite = center - (chord - center),
                 Radius = radius, IsCircle = curve is Circle };
-            if (!result.Rounds.Any(r => r.IsCircle == round.IsCircle && Near(r.Radius, radius) &&
-                r.Center.DistanceTo(center) <= Tolerance && (round.IsCircle || r.Chord.DistanceTo(chord) <= Tolerance))) result.Rounds.Add(round);
+            Point3d key = round.IsCircle ? new Point3d(RadiusMetric(radius), 0, 0) : chord;
+            if (result.RoundIndex.Neighbors(center, key).Any(r => r.IsCircle == round.IsCircle && Near(r.Radius, radius) &&
+                r.Center.DistanceTo(center) <= Tolerance && (round.IsCircle || r.Chord.DistanceTo(chord) <= Tolerance))) return;
+            result.RoundIndex.Add(center, key, round);
+            result.Rounds.Add(round);
         }
 
         private static void AddConicAnchors(Curve curve, Matrix3d total, List<Point3d> anchors)
@@ -291,6 +369,9 @@ namespace Callout.Logic
         private static bool Inside(Point3d p, Curve boundary, CalloutClipPolygon clip) =>
             clip.Contains(new ClipPoint(p.X, p.Y)) && boundary.GetClosestPointTo(p, false).DistanceTo(p) > Tolerance;
         private static bool Near(double a, double b) => Math.Abs(a - b) <= Tolerance * Math.Max(1, Math.Max(Math.Abs(a), Math.Abs(b)));
+        // A logarithmic coordinate keeps the search radius bounded for relative tolerances.
+        private static double RadiusMetric(double radius) => radius <= 1 ? radius : 1 + Math.Log(radius);
+        private static double Cell(double value) => Math.Floor(value / (2 * Tolerance));
         private static bool SameEdge(Edge a, Edge b) =>
             (a.Start.DistanceTo(b.Start) <= Tolerance && a.End.DistanceTo(b.End) <= Tolerance) ||
             (a.Start.DistanceTo(b.End) <= Tolerance && a.End.DistanceTo(b.Start) <= Tolerance);

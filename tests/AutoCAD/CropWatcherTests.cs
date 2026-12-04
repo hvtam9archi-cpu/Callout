@@ -21,6 +21,8 @@ namespace Callout.NativeTests
         private static ObjectId[] _extractedIds;
         private static ObjectId[] _beforeExtractIds;
         private static ObjectId _extractedBlockId;
+        private static ObjectId _previousDetail, _secondBoundary;
+        private static double _cropOffset;
         private static readonly MethodInfo ApplyEditorClip = typeof(CalloutCoreLogic).GetMethod("ApplyXClip", BindingFlags.NonPublic | BindingFlags.Static);
 
         [CommandMethod("CTCROPSETUP")]
@@ -75,6 +77,17 @@ namespace Callout.NativeTests
         [LispFunction("CTTESTBOUNDARY")]
         public ResultBuffer BoundaryForScript(ResultBuffer arguments) => ScriptEntity(_boundaryId);
 
+        [LispFunction("CTTESTSECONDBOUNDARY")]
+        public ResultBuffer SecondBoundaryForScript(ResultBuffer arguments) => ScriptEntity(_secondBoundary);
+
+        [CommandMethod("CTCROPREPEATSETUP")]
+        public void SetupRepeatedExtraction() => Guard(() =>
+        {
+            _previousDetail = _extractedBlockId;
+            _cropOffset = 10.0;
+            _secondBoundary = CropRoundTripTests.CreateBoundary(Application.DocumentManager.MdiActiveDocument.Database, _cropOffset);
+        });
+
         private static ResultBuffer ScriptEntity(ObjectId id)
         {
             ResultBuffer result = null;
@@ -97,7 +110,7 @@ namespace Callout.NativeTests
                 _extractedBlockId = _extractedIds.Single(id => transaction.GetObject(id, OpenMode.ForRead) is BlockReference block &&
                     block.BlockTableRecord == source.BlockTableRecord);
             }
-            CropRoundTripTests.AssertCrop(document.Database, _extractedBlockId);
+            CropRoundTripTests.AssertCrop(document.Database, _extractedBlockId, _cropOffset);
         });
 
         private static ObjectId[] GetEntityIds(Database database)
@@ -124,14 +137,15 @@ namespace Callout.NativeTests
             if (_extractedIds == null || _extractedIds.Any(id => id.IsErased))
                 throw new InvalidOperationException("Redo did not restore the complete extracted detail.");
             Database database = Application.DocumentManager.MdiActiveDocument.Database;
-            CropRoundTripTests.AssertCrop(database, _extractedBlockId);
+            CropRoundTripTests.AssertCrop(database, _extractedBlockId, _cropOffset);
             CropRoundTripTests.AssertCrop(database, _blockId);
+            if (!_previousDetail.IsNull) CropRoundTripTests.AssertCrop(database, _previousDetail);
             using (Database destination = new Database(true, true))
             using (IdMapping mapping = new IdMapping())
             {
                 database.WblockCloneObjects(new ObjectIdCollection(_extractedIds), destination.CurrentSpaceId,
                     mapping, DuplicateRecordCloning.Ignore, false);
-                CropRoundTripTests.AssertCrop(destination, mapping.Lookup(_extractedBlockId).Value);
+                CropRoundTripTests.AssertCrop(destination, mapping.Lookup(_extractedBlockId).Value, _cropOffset);
             }
         });
 
@@ -173,7 +187,7 @@ namespace Callout.NativeTests
         public void Finish() => Guard(() =>
         {
             if (!_failed) File.WriteAllText(ResultPath,
-                "PASS: native polygon XCLIP; depth/inversion, explicit delete, CT/CT1 extraction, one-step Undo/Redo and WBLOCK.");
+                "PASS: native polygon XCLIP; depth/inversion, explicit delete, CT and repeated CT1 with different source boundaries, one-step Undo/Redo and WBLOCK.");
             _blockId = ObjectId.Null;
             _boundaryId = ObjectId.Null;
         });

@@ -50,13 +50,14 @@ namespace Callout
         {
             try
             {
-                if (ComponentManager.Ribbon != null && CreateRibbon())
-                {
-                    Application.Idle -= Application_Idle;
-                }
+                if (ComponentManager.Ribbon == null) return;
+                // Once available, a construction error should be retried only when the workspace changes.
+                Application.Idle -= Application_Idle;
+                CreateRibbon();
             }
             catch (System.Exception ex)
             {
+                Application.Idle -= Application_Idle;
                 WriteError("Ribbon Idle", ex);
             }
         }
@@ -76,12 +77,12 @@ namespace Callout
             }
         }
 
-        private bool CreateRibbon()
+        private void CreateRibbon()
         {
             try
             {
                 RibbonControl ribbon = ComponentManager.Ribbon;
-                if (ribbon == null) return false;
+                if (ribbon == null) return;
 
                 RibbonTab tab = null;
                 foreach (RibbonTab existingTab in ribbon.Tabs)
@@ -107,7 +108,7 @@ namespace Callout
                 foreach (RibbonPanel existingPanel in tab.Panels)
                 {
                     if (existingPanel.Source.Id == panelId || existingPanel.Source.Title == "Detail Callout" || existingPanel.Source.Title == "Chi tiết Trích")
-                        return true; // Panel đã tồn tại
+                        return; // Panel đã tồn tại
                 }
 
                 RibbonPanelSource panelSource = new RibbonPanelSource { Title = "Detail Callout", Id = panelId };
@@ -123,13 +124,11 @@ namespace Callout
                 RibbonPanel panel = new RibbonPanel { Source = panelSource };
                 tab.Panels.Add(panel);
 
-                tab.IsActive = true; 
-                return true;
+                tab.IsActive = true;
             }
             catch (System.Exception ex)
             {
                 WriteError("CreateRibbon", ex);
-                return false;
             }
         }
 

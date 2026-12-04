@@ -42,11 +42,13 @@ $lines = @(
     '_.U',
     'CTCROPCHECK',
     'CTCROPBEFOREEXTRACT',
+    '(setq ctOriginalArrow (getvar "DIMBLK"))',
     'CT',
     '(cttestsource)',
     '(cttestboundary)',
     '220,160,0',
     '1',
+    '(if (not (equal ctOriginalArrow (getvar "DIMBLK"))) (princ "CT_DIMBLK_CHANGED"))',
     'CTCROPCAPTUREEXTRACT',
     '_.U',
     'CTCROPCHECKEXTRACTUNDO',
@@ -63,7 +65,17 @@ $lines = @(
     'CTCROPCHECKEXTRACTUNDO',
     '_.REDO',
     'CTCROPCHECKEXTRACT',
+    'CTCROPREPEATSETUP',
+    'CTCROPBEFOREEXTRACT',
+    'CT1',
+    '(cttestsource)',
+    '(cttestsecondboundary)',
+    '620,160,0',
+    '1',
+    'CTCROPCAPTUREEXTRACT',
+    'CTCROPCHECKEXTRACT',
     'CTCROPFINISH',
+    'CTFIXCROP',
     'CTLEADERSETUP',
     'CTLEADEREDIT',
     'CTLEADERCHECKEDIT',
@@ -81,6 +93,21 @@ $lines = @(
     '_.QSAVE',
     '_.QSAVE',
     'CTERASEDSAVECHECK',
+    'CTPOSSETUP',
+    'CTPOSCHECKINITIAL',
+    'CTPOSFRAMEEDIT',
+    'CTPOSCHECKEDIT',
+    '_.U',
+    '_.REDO',
+    'CTPOSCHECKEDIT',
+    '_.U',
+    'CTPOSCHECKINITIAL',
+    'CTPOSFRAMEEDIT',
+    'CTPOSCHECKEDIT',
+    '_.QSAVE',
+    'CTPOSCHECKSAVED',
+    'CTPOSUNRELATED',
+    'CTPOSFINISH',
     '_.QUIT',
     '_N',
     ''
@@ -121,9 +148,16 @@ try {
     Write-Output $erasedSaveText
     if (!$erasedSaveText.StartsWith('PASS:')) { throw 'Erased-reference QSAVE regression failed.' }
     $consoleText = Get-Content -LiteralPath (Join-Path $testRoot 'console.log') -Encoding Unicode -Raw
+    if ($consoleText -match '(?m)^CT_DIMBLK_CHANGED|\[Callout\] Crop repair failed' -or
+        $consoleText -notmatch '\[Callout\] Crop repair complete') {
+        throw "DIMBLK preservation or CTFIXCROP failed. See $testRoot\console.log"
+    }
     if ($consoleText -match '\[Callout Watcher[^\r\n]*\][^\r\n]*e(?:Was|Permanently)Erased') {
         throw "Watcher reported an erased-object error. See $testRoot\console.log"
     }
+    $positionText = Get-Content -LiteralPath (Join-Path $testRoot 'positional-watcher.txt') -Raw
+    Write-Output $positionText
+    if (!$positionText.StartsWith('PASS:')) { throw 'CT1 positional watcher regression failed.' }
     Get-Content -LiteralPath (Join-Path $testRoot 'incremental-leaders.txt')
 
     # A fresh process and a separate assembly with no Callout reference are

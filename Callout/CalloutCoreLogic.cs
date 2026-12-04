@@ -98,23 +98,26 @@ namespace Callout.Logic
 
             int spatialFilterCount = 0;
             int repairedFilterCount = 0;
+            Database database = document.Database;
 
             try
             {
+                RXClass blockReferenceClass = RXObject.GetClass(typeof(BlockReference));
                 using (DocumentLock documentLock = document.LockDocument())
-                using (Transaction transaction = document.Database.TransactionManager.StartTransaction())
+                using (Transaction transaction = database.TransactionManager.StartTransaction())
                 {
-                    BlockTable blockTable = transaction.GetObject(document.Database.BlockTableId, OpenMode.ForRead) as BlockTable;
+                    var blockTable = (BlockTable)transaction.GetObject(database.BlockTableId, OpenMode.ForRead);
                     foreach (ObjectId blockRecordId in blockTable)
                     {
-                        BlockTableRecord blockRecord = transaction.GetObject(blockRecordId, OpenMode.ForRead) as BlockTableRecord;
-                        if (blockRecord == null || blockRecord.IsFromExternalReference) continue;
+                        var blockRecord = CalloutObjectAccess.Read<BlockTableRecord>(transaction, blockRecordId, database);
+                        if (blockRecord == null || blockRecord.IsFromExternalReference || blockRecord.IsFromOverlayReference) continue;
 
                         foreach (ObjectId entityId in blockRecord)
                         {
-                            if (entityId.IsErased) continue;
+                            if (!CalloutObjectAccess.IsLive(entityId, database) ||
+                                !entityId.ObjectClass.IsDerivedFrom(blockReferenceClass)) continue;
 
-                            BlockReference blockReference = transaction.GetObject(entityId, OpenMode.ForRead, false, true) as BlockReference;
+                            var blockReference = CalloutObjectAccess.Read<BlockReference>(transaction, entityId, database);
                             if (blockReference == null) continue;
 
                             if (CalloutCropStorage.EnsureCloneable(transaction, blockReference, out bool changed))

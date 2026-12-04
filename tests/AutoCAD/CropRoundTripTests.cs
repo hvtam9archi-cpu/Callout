@@ -260,15 +260,15 @@ namespace Callout.NativeTests
             }
         }
 
-        internal static ObjectId CreateBoundary(Database database)
+        internal static ObjectId CreateBoundary(Database database, double offset = 0)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
                 var boundary = new Polyline(4);
-                boundary.AddVertexAt(0, new Point2d(20, 20), 0, 0, 0);
-                boundary.AddVertexAt(1, new Point2d(60, 20), 0, 0, 0);
-                boundary.AddVertexAt(2, new Point2d(60, 60), 0, 0, 0);
-                boundary.AddVertexAt(3, new Point2d(20, 60), 0, 0, 0);
+                boundary.AddVertexAt(0, new Point2d(20 + offset, 20 + offset), 0, 0, 0);
+                boundary.AddVertexAt(1, new Point2d(60 + offset, 20 + offset), 0, 0, 0);
+                boundary.AddVertexAt(2, new Point2d(60 + offset, 60 + offset), 0, 0, 0);
+                boundary.AddVertexAt(3, new Point2d(20 + offset, 60 + offset), 0, 0, 0);
                 boundary.Closed = true;
                 var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
                 space.AppendEntity(boundary);
@@ -331,7 +331,7 @@ namespace Callout.NativeTests
             }
         }
 
-        internal static void AssertCrop(Database database, ObjectId blockId)
+        internal static void AssertCrop(Database database, ObjectId blockId, double offset = 0)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
@@ -356,7 +356,8 @@ namespace Callout.NativeTests
                     Point3d blockPoint = new Point3d(point.X, point.Y, 0)
                         .TransformBy(filter.ClipSpaceToWorldCoordinateSystemTransform)
                         .TransformBy(filter.OriginalInverseBlockTransform);
-                    Check((Near(blockPoint.X, 20) || Near(blockPoint.X, 60)) && (Near(blockPoint.Y, 20) || Near(blockPoint.Y, 60)),
+                    Check((Near(blockPoint.X, 20 + offset) || Near(blockPoint.X, 60 + offset)) &&
+                        (Near(blockPoint.Y, 20 + offset) || Near(blockPoint.Y, 60 + offset)),
                         "Crop coordinates changed in block space.");
                 }
                 Check(extension.Contains("TH_CALLOUT_CROP_REFS_V1"), "Persistent crop references were lost.");

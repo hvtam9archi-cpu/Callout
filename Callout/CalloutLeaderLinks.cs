@@ -37,7 +37,7 @@ namespace Callout.Logic
                 if (space == null || !space.IsLayout) continue;
                 foreach (ObjectId id in space)
                 {
-                    if (!IsUsable(id, database)) continue;
+                    if (!CalloutObjectAccess.IsClass(id, database, CalloutObjectAccess.PolylineClass)) continue;
                     Polyline polyline = CalloutObjectAccess.Read<Polyline>(transaction, id, database);
                     if (polyline != null && Read(transaction, polyline, LeaderKey) != null) leaders.Add(id);
                 }
