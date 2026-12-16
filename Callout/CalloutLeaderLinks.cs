@@ -12,6 +12,9 @@ namespace Callout.Logic
         private const string OwnerKey = "TH_CALLOUT_LEADER_OWNER_V1";
         private const double PositionTolerance = 1.0e-6;
 
+        public static bool HasLinkMetadata(Transaction transaction, Polyline entity) =>
+            Read(transaction, entity, LeaderKey) != null || Read(transaction, entity, OwnerKey) != null;
+
         public static void Attach(Transaction transaction, Polyline leader, Polyline startDot, Polyline endDot, double diameter)
         {
             Write(transaction, leader, LeaderKey,
@@ -49,11 +52,12 @@ namespace Callout.Logic
         public static int SynchronizeChanged(Database database, Transaction transaction, IEnumerable<ObjectId> changedIds)
         {
             var leaders = new HashSet<ObjectId>();
-            foreach (ObjectId id in changedIds)
+            var changed = changedIds as ISet<ObjectId> ?? new HashSet<ObjectId>(changedIds);
+            foreach (ObjectId id in changed)
             {
-                if (!IsUsable(id, database)) continue;
+                if (!CalloutObjectAccess.IsClass(id, database, CalloutObjectAccess.PolylineClass)) continue;
                 Polyline polyline = CalloutObjectAccess.Read<Polyline>(transaction, id, database);
-                if (polyline == null) continue;
+                if (polyline == null || polyline.ExtensionDictionary.IsNull) continue;
                 BlockTableRecord space = CalloutObjectAccess.Read<BlockTableRecord>(transaction, polyline.OwnerId, database);
                 if (space == null || !space.IsLayout) continue;
                 if (Read(transaction, polyline, LeaderKey) != null)
@@ -67,12 +71,13 @@ namespace Callout.Logic
                     owner[1].TypeCode == (int)DxfCode.SoftPointerId && owner[1].Value is ObjectId leaderId &&
                     IsUsable(leaderId, database)) leaders.Add(leaderId);
             }
-            SynchronizeLeaders(database, transaction, leaders);
-            return leaders.Count;
+            return SynchronizeLeaders(database, transaction, leaders, changed);
         }
 
-        private static void SynchronizeLeaders(Database database, Transaction transaction, IEnumerable<ObjectId> leaders)
+        private static int SynchronizeLeaders(Database database, Transaction transaction, IEnumerable<ObjectId> leaders,
+            ISet<ObjectId> changed = null)
         {
+            int processed = 0;
             foreach (ObjectId id in leaders)
             {
                 if (!IsUsable(id, database)) continue;
@@ -84,23 +89,64 @@ namespace Callout.Logic
                     !IsMarkerPointer(data[2]) || data[3].TypeCode != (int)DxfCode.Real ||
                     !(data[1].Value is ObjectId startId) || !(data[2].Value is ObjectId endId) ||
                     !(data[3].Value is double diameter) || diameter <= 0 || double.IsNaN(diameter) || double.IsInfinity(diameter)) continue;
-                if (IsLocked(transaction, leader.LayerId)) continue;
+                if (CalloutObjectAccess.IsLayerLocked(transaction, leader)) continue;
 
-                Polyline startDot = UpdateDot(transaction, leader, startId, leader.GetPoint3dAt(0), diameter);
-                Polyline endDot = UpdateDot(transaction, leader, endId, leader.GetPoint3dAt(leader.NumberOfVertices - 1), diameter);
+                bool leaderChanged = changed == null || changed.Contains(id);
+                bool moveStart = !leaderChanged && changed.Contains(startId);
+                bool moveEnd = !leaderChanged && changed.Contains(endId);
+                // A dot copied on its own may still point back at the original leader.
+                // Only the endpoints named by that leader may drive its geometry.
+                if (!leaderChanged && !moveStart && !moveEnd) continue;
+
+                Polyline startDot = ReadOwnedDot(transaction, leader, startId);
+                Polyline endDot = ReadOwnedDot(transaction, leader, endId);
+                if (!leaderChanged && !(moveStart && startDot != null) && !(moveEnd && endDot != null)) continue;
+
+                // Editing the leader or moving the whole set makes the leader authoritative.
+                // A standalone marker edit changes only its endpoint, keeping hand-shaped bends.
+                int last = leader.NumberOfVertices - 1;
+                if (moveStart && startDot != null) MoveEndpointToDot(leader, 0, startDot);
+                if (moveEnd && endDot != null) MoveEndpointToDot(leader, last, endDot);
+
+                startDot = UpdateDot(transaction, leader, startDot, leader.GetPoint3dAt(0), diameter);
+                endDot = UpdateDot(transaction, leader, endDot, leader.GetPoint3dAt(last), diameter);
                 if (startDot.ObjectId != startId || endDot.ObjectId != endId ||
                     data[1].TypeCode != (int)DxfCode.SoftPointerId || data[2].TypeCode != (int)DxfCode.SoftPointerId)
                     Attach(transaction, leader, startDot, endDot, diameter);
+                processed++;
             }
+            return processed;
         }
 
-        private static Polyline UpdateDot(Transaction transaction, Polyline leader, ObjectId markerId, Point3d endpoint, double diameter)
+        private static Polyline ReadOwnedDot(Transaction transaction, Polyline leader, ObjectId markerId)
         {
             Polyline dot = CalloutObjectAccess.Read<Polyline>(transaction, markerId, leader.Database);
-            TypedValue[] owner = dot == null ? null : Read(transaction, dot, OwnerKey);
-            bool belongsToLeader = owner != null && owner.Length == 2 && VersionMatches(owner) &&
-                owner[1].TypeCode == (int)DxfCode.SoftPointerId && Equals(owner[1].Value, leader.ObjectId);
-            if (dot == null || !belongsToLeader || dot.OwnerId != leader.OwnerId || dot.NumberOfVertices != 2 || !dot.Closed)
+            if (dot == null || dot.OwnerId != leader.OwnerId || dot.NumberOfVertices != 2 || !dot.Closed) return null;
+            TypedValue[] owner = Read(transaction, dot, OwnerKey);
+            return owner != null && owner.Length == 2 && VersionMatches(owner) &&
+                owner[1].TypeCode == (int)DxfCode.SoftPointerId && Equals(owner[1].Value, leader.ObjectId) ? dot : null;
+        }
+
+        private static Point3d DotCenter(Polyline dot)
+        {
+            Point3d first = dot.GetPoint3dAt(0);
+            return first + (dot.GetPoint3dAt(1) - first) * 0.5;
+        }
+
+        private static void MoveEndpointToDot(Polyline leader, int vertex, Polyline dot)
+        {
+            // SetPointAt expects the leader's plane coordinates. A single endpoint
+            // cannot leave that plane, so a marker moved in Z is projected onto it.
+            Point3d center = DotCenter(dot).TransformBy(Matrix3d.WorldToPlane(leader.Normal));
+            var point = new Point2d(center.X, center.Y);
+            if (leader.GetPoint2dAt(vertex).GetDistanceTo(point) <= PositionTolerance) return;
+            if (!leader.IsWriteEnabled) leader.UpgradeOpen();
+            leader.SetPointAt(vertex, point);
+        }
+
+        private static Polyline UpdateDot(Transaction transaction, Polyline leader, Polyline dot, Point3d endpoint, double diameter)
+        {
+            if (dot == null)
             {
                 // COPY of only the leader can retain references to the original
                 // markers. Never move those; create a pair owned by the copy.
@@ -117,9 +163,9 @@ namespace Callout.Logic
                 }
                 finally { created?.Dispose(); }
             }
-            else if (!IsLocked(transaction, dot.LayerId))
+            else if (!CalloutObjectAccess.IsLayerLocked(transaction, dot))
             {
-                Point3d center = dot.GetPoint3dAt(0) + (dot.GetPoint3dAt(1) - dot.GetPoint3dAt(0)) * 0.5;
+                Point3d center = DotCenter(dot);
                 if (center.DistanceTo(endpoint) > PositionTolerance)
                 {
                     if (!dot.IsWriteEnabled) dot.UpgradeOpen();
@@ -181,7 +227,5 @@ namespace Callout.Logic
         private static bool IsMarkerPointer(TypedValue value) => value.TypeCode == (int)DxfCode.SoftPointerId ||
             value.TypeCode == (int)DxfCode.HardPointerId;
         private static bool IsUsable(ObjectId id, Database database) => CalloutObjectAccess.IsLive(id, database);
-        private static bool IsLocked(Transaction transaction, ObjectId layerId) =>
-            ((LayerTableRecord)transaction.GetObject(layerId, OpenMode.ForRead)).IsLocked;
     }
 }

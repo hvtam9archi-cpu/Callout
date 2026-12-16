@@ -218,8 +218,8 @@ namespace Callout.NativeTests
                 AssertEnds(database, first, EditedStart, EditedEnd);
                 using (Transaction transaction = database.TransactionManager.StartTransaction())
                 {
-                    Check((int)SynchronizeChanged.Invoke(null, new object[] { database, transaction, new[] { secondDot } }) == 1,
-                        "A changed endpoint marker did not resolve its leader.");
+                    Check((int)SynchronizeChanged.Invoke(null, new object[] { database, transaction, new[] { second, secondDot } }) == 1,
+                        "A leader and marker changed together were not deduplicated.");
                     transaction.Commit();
                 }
                 AssertEnds(database, second, EditedStart, EditedEnd);

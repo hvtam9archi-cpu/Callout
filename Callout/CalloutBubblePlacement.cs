@@ -52,9 +52,10 @@ namespace Callout.Logic
             Point3d anchor = boundary.GetClosestPointTo(center, false);
             Vector3d direction = center - anchor;
             if (direction.Length <= 6 * scale) throw new InvalidOperationException("Không đủ chỗ nối bubble với khung trích.");
-            // The last vertex lies exactly on the outer circle, for every placement direction.
-            Point3d end = center - direction.GetNormal() * (6 * scale);
+            bool hasRim = CalloutBubbleLeaderLinks.TryGetEndpoint(tr, bubble, anchor, anchor, Vector3d.ZAxis, out Point3d end);
+            if (!hasRim) end = center - direction.GetNormal() * (6 * scale);
             using (var leader = new Polyline(2))
+            using (var dot = (Polyline)CalloutHelpers.CreateLeaderDot(anchor, 2 * scale, space.Database))
             {
                 leader.SetDatabaseDefaults(space.Database);
                 leader.Elevation = center.Z;
@@ -63,12 +64,10 @@ namespace Callout.Logic
                 leader.AddVertexAt(1, new Point2d(end.X, end.Y), 0, 0, 0);
                 space.AppendEntity(leader);
                 tr.AddNewlyCreatedDBObject(leader, true);
-            }
-            using (Entity dot = CalloutHelpers.CreateLeaderDot(anchor, 2 * scale, space.Database))
-            {
                 dot.LayerId = layer;
                 space.AppendEntity(dot);
                 tr.AddNewlyCreatedDBObject(dot, true);
+                if (hasRim) CalloutBubbleLeaderLinks.Attach(tr, bubble, leader, dot);
             }
         }
 

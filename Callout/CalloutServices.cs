@@ -159,7 +159,7 @@ namespace Callout.Services
                 if (obj is SpatialFilter || obj is DBDictionary ||
                     (obj is BlockReference block && !block.ExtensionDictionary.IsNull))
                     QueueId(_changedCropIds, database, obj.ObjectId);
-                if (obj is Polyline polyline && !polyline.ExtensionDictionary.IsNull)
+                if ((obj is Polyline || obj is BlockReference) && !obj.ExtensionDictionary.IsNull)
                     QueueId(_changedLeaderIds, database, obj.ObjectId);
                 QueuePosition(database, obj);
             }
@@ -275,9 +275,12 @@ namespace Callout.Services
                 {
                     // Scan existing links once when attaching a drawing. Edits
                     // thereafter inspect only the changed polylines/markers.
-                    if (fullScan) Callout.Logic.CalloutLeaderLinks.Synchronize(database, transaction);
-                    else if (changedIds != null && changedIds.Count != 0)
+                    if (changedIds != null && changedIds.Count != 0)
+                    {
                         Callout.Logic.CalloutLeaderLinks.SynchronizeChanged(database, transaction, changedIds);
+                        Callout.Logic.CalloutBubbleLeaderLinks.SynchronizeChanged(database, transaction, changedIds);
+                    }
+                    if (fullScan) Callout.Logic.CalloutLeaderLinks.Synchronize(database, transaction);
                     if (fullCropScan || (changedCropIds != null && changedCropIds.Count != 0))
                         Callout.Logic.CalloutCropStorage.Synchronize(database, transaction, fullCropScan ? null : changedCropIds);
                     transaction.Commit();

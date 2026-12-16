@@ -18,7 +18,6 @@ namespace Callout.Jigs
         private BlockReference _previewBlock;
         private Curve _previewBoundary;
         private List<AttributeReference> _previewAttributes;
-        private readonly Point2dCollection _clipBoundaryPoints;
         private readonly List<Point3d> _leaderBoundaryPoints = new List<Point3d>();
         private readonly Point3d _basePoint;
         private readonly bool _isFarCallout;
@@ -35,15 +34,16 @@ namespace Callout.Jigs
             _previewBlock = previewBlock ?? throw new ArgumentNullException(nameof(previewBlock));
             _previewBoundary = previewBoundary ?? throw new ArgumentNullException(nameof(previewBoundary));
             _previewAttributes = previewAttributes ?? new List<AttributeReference>();
-            _clipBoundaryPoints = clipBoundaryPoints ?? throw new ArgumentNullException(nameof(clipBoundaryPoints));
-            if (_clipBoundaryPoints.Count < 3)
+            if (clipBoundaryPoints == null) throw new ArgumentNullException(nameof(clipBoundaryPoints));
+            if (clipBoundaryPoints.Count < 3)
             {
                 throw new ArgumentException("Clip boundary must contain at least three points.", nameof(clipBoundaryPoints));
             }
 
             _basePoint = basePoint;
-            foreach (Point2d point in _clipBoundaryPoints)
-                _leaderBoundaryPoints.Add(new Point3d(point.X, point.Y, previewBoundary.StartPoint.Z));
+            double elevation = previewBoundary.StartPoint.Z;
+            foreach (Point2d point in clipBoundaryPoints)
+                _leaderBoundaryPoints.Add(new Point3d(point.X, point.Y, elevation));
             CurrentPosition = basePoint;
             _isFarCallout = isFarCallout;
             MathTransform = Matrix3d.Identity;
@@ -96,55 +96,7 @@ namespace Callout.Jigs
 
                 MathTransform = Matrix3d.Scaling(scale, CurrentPosition) * Matrix3d.Displacement(_basePoint.GetVectorTo(CurrentPosition));
 
-                bool modelTransformPushed = draw.Geometry.PushModelTransform(MathTransform);
-                if (!modelTransformPushed)
-                {
-                    return false;
-                }
-
-                ClipBoundary clipBoundary = null;
-                bool clipBoundaryPushed = false;
-                try
-                {
-                    clipBoundary = CreateClipBoundary();
-                    clipBoundaryPushed = draw.Geometry.PushClipBoundary(clipBoundary);
-                    if (clipBoundaryPushed)
-                    {
-                        draw.Geometry.Draw(_previewBlock);
-                        foreach (AttributeReference attribute in _previewAttributes)
-                        {
-                            if (attribute != null && !attribute.IsDisposed)
-                            {
-                                draw.Geometry.Draw(attribute);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        System.Diagnostics.Debug.WriteLine("[Callout] PushClipBoundary failed; full block preview was suppressed.");
-                    }
-                }
-                finally
-                {
-                    try
-                    {
-                        draw.Geometry.PopModelTransform();
-                    }
-                    finally
-                    {
-                        try
-                        {
-                            if (clipBoundaryPushed)
-                            {
-                                draw.Geometry.PopClipBoundary();
-                            }
-                        }
-                        finally
-                        {
-                            clipBoundary?.Dispose();
-                        }
-                    }
-                }
+                DrawClippedContents(draw);
 
                 bool boundaryTransformPushed = draw.Geometry.PushModelTransform(MathTransform);
                 if (!boundaryTransformPushed)
@@ -207,23 +159,53 @@ namespace Callout.Jigs
             }
         }
 
-        private ClipBoundary CreateClipBoundary()
+        private void DrawClippedContents(WorldDraw draw)
+        {
+            // The aperture lives in the jig's output coordinate system. Any scale
+            // or translation is applied to it before the compound block is drawn.
+            using (ClipBoundary boundary = CreateClipBoundary(MathTransform))
+            {
+                var geometry = draw.Geometry;
+                if (!geometry.PushClipBoundary(boundary)) return;
+                try
+                {
+                    if (!geometry.PushModelTransform(MathTransform)) return;
+                    try
+                    {
+                        // Submit the reference directly while the aperture is active.
+                        // Geometry.Draw can reuse a cached block under a later jig transform.
+                        _previewBlock.WorldDraw(draw);
+                        foreach (AttributeReference attribute in _previewAttributes)
+                            if (attribute != null && !attribute.IsDisposed) attribute.WorldDraw(draw);
+                    }
+                    finally { geometry.PopModelTransform(); }
+                }
+                finally { geometry.PopClipBoundary(); }
+            }
+        }
+
+        private ClipBoundary CreateClipBoundary(Matrix3d placement)
         {
             ClipBoundary clipBoundary = new ClipBoundary();
             try
             {
+                var points = new Point2dCollection();
+                foreach (Point3d sourcePoint in _leaderBoundaryPoints)
+                {
+                    Point3d target = sourcePoint.TransformBy(placement);
+                    points.Add(new Point2d(target.X, target.Y));
+                }
+                double elevation = _leaderBoundaryPoints[0].TransformBy(placement).Z;
                 clipBoundary.NormalVector = Vector3d.ZAxis;
-                clipBoundary.Point = Point3d.Origin;
+                clipBoundary.Point = new Point3d(0, 0, elevation);
                 clipBoundary.TransformToClipSpace = Matrix3d.Identity;
-                // Points and preview entities share source WCS. Undo this jig's outer
-                // model transform; the nested BlockReference applies its own transform.
-                clipBoundary.TransformInverseBlockRefXForm = MathTransform.Inverse();
+                clipBoundary.TransformInverseBlockRefXForm = Matrix3d.Identity;
                 clipBoundary.ClippingFront = false;
                 clipBoundary.ClippingBack = false;
                 clipBoundary.FrontClipZ = 0.0;
                 clipBoundary.BackClipZ = 0.0;
                 clipBoundary.DrawBoundary = false;
-                clipBoundary.SetAptPoints(_clipBoundaryPoints);
+                clipBoundary.SetAptPoints(points);
                 return clipBoundary;
             }
             catch

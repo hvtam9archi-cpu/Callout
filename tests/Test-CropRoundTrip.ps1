@@ -93,6 +93,39 @@ $lines = @(
     '_.QSAVE',
     '_.QSAVE',
     'CTERASEDSAVECHECK',
+    'CTBUBSETUP',
+    'CTBUBCHECKBASE',
+    'CTBUBMOVE',
+    'CTBUBCHECKMOVE',
+    '_.U',
+    '_.REDO',
+    'CTBUBCHECKMOVE',
+    '_.U',
+    'CTBUBCHECKBASE',
+    'CTBUBMOVE',
+    'CTBUBDOT',
+    'CTBUBCHECKDOT',
+    'CTBUBHEAD',
+    'CTBUBCHECKHEAD',
+    'CTBUBSCALE',
+    'CTBUBCHECKSCALE',
+    'CTBUBCOPY',
+    'CTBUBCOPYMOVE',
+    'CTBUBCHECKCOPY',
+    'CTCHECKSMARTDOTS',
+    'CTBUBCHECKROUNDTRIP',
+    'CTBUBCAPTUREUNLINK',
+    'CT1UNLINK',
+    '(cttestbubbleleader)',
+    'CTBUBMOVE',
+    'CTBUBCHECKUNLINK',
+    'CT1LINK',
+    '(cttestbubble)',
+    '(cttestbubbleleader)',
+    '(cttestbubbledot)',
+    'CTBUBMOVE',
+    'CTBUBCHECKRELINK',
+    'CTBUBFINISH',
     'CTPOSSETUP',
     'CTPOSCHECKINITIAL',
     'CTPOSFRAMEEDIT',
@@ -108,6 +141,34 @@ $lines = @(
     'CTPOSCHECKSAVED',
     'CTPOSUNRELATED',
     'CTPOSFINISH',
+    'CTFRAMEINDEXSETUP',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXISOLATION',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXCHECK',
+    'CTFRAMEINDEXMOVE',
+    '_.U',
+    '_.REDO',
+    'CTFRAMEINDEXCHECKMOVE',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXCHECKOLD',
+    '_.U',
+    '_.U',
+    'CTFRAMEINDEXEDIT',
+    'CTFRAMEINDEXCHECKRESTORED',
+    'CTFRAMEINDEXMOVE',
+    'CTFRAMEINDEXMOVEFRAME',
+    'CTFRAMEINDEXCHECKFRAME',
+    'CTFRAMEINDEXFINISH',
     '_.QUIT',
     '_N',
     ''
@@ -133,6 +194,7 @@ try {
     Write-Output $text
     if (!$text.StartsWith('PASS:')) { throw "Native crop regression failed. See $result" }
     Get-Content -LiteralPath (Join-Path $testRoot 'erased-references.txt')
+    Get-Content -LiteralPath (Join-Path $testRoot 'jig-preview.txt')
     Get-Content -LiteralPath (Join-Path $testRoot 'annotations.txt')
     $cropWatcherResult = Join-Path $testRoot 'crop-watcher.txt'
     if (!(Test-Path -LiteralPath $cropWatcherResult)) { throw 'Crop watcher tests did not run.' }
@@ -147,6 +209,9 @@ try {
     $erasedSaveText = Get-Content -LiteralPath (Join-Path $testRoot 'erased-save-commands.txt') -Raw
     Write-Output $erasedSaveText
     if (!$erasedSaveText.StartsWith('PASS:')) { throw 'Erased-reference QSAVE regression failed.' }
+    $bubbleLinks = Get-Content -LiteralPath (Join-Path $testRoot 'bubble-leader-links.txt') -Raw
+    Write-Output $bubbleLinks
+    if (!$bubbleLinks.StartsWith('PASS:')) { throw 'CT/CT1 linked leader editing regression failed.' }
     $consoleText = Get-Content -LiteralPath (Join-Path $testRoot 'console.log') -Encoding Unicode -Raw
     if ($consoleText -match '(?m)^CT_DIMBLK_CHANGED|\[Callout\] Crop repair failed' -or
         $consoleText -notmatch '\[Callout\] Crop repair complete') {
@@ -158,6 +223,10 @@ try {
     $positionText = Get-Content -LiteralPath (Join-Path $testRoot 'positional-watcher.txt') -Raw
     Write-Output $positionText
     if (!$positionText.StartsWith('PASS:')) { throw 'CT1 positional watcher regression failed.' }
+    Get-Content -LiteralPath (Join-Path $testRoot 'frame-index-benchmark.txt')
+    $frameIndex = Get-Content -LiteralPath (Join-Path $testRoot 'frame-index.txt') -Raw
+    Write-Output $frameIndex
+    if (!$frameIndex.StartsWith('PASS:')) { throw 'CT1 per-frame index regression failed.' }
     Get-Content -LiteralPath (Join-Path $testRoot 'incremental-leaders.txt')
 
     # A fresh process and a separate assembly with no Callout reference are

@@ -9,6 +9,8 @@
       <Commands GroupName="CALLOUT_GROUP">
         <Command Local="CT" Global="CT" />
         <Command Local="CT1" Global="CT1" />
+        <Command Local="CT1LINK" Global="CT1LINK" />
+        <Command Local="CT1UNLINK" Global="CT1UNLINK" />
         <Command Local="CT2" Global="CT2" />
         <Command Local="CTS" Global="CTS" />
         <Command Local="CTFIXCROP" Global="CTFIXCROP" />

@@ -7,6 +7,7 @@ namespace Callout.Logic
     {
         public static readonly RXClass BlockReferenceClass = RXObject.GetClass(typeof(BlockReference));
         public static readonly RXClass PolylineClass = RXObject.GetClass(typeof(Polyline));
+        public static readonly RXClass CircleClass = RXObject.GetClass(typeof(Circle));
 
         public static bool IsClass(ObjectId id, Database database, RXClass expected) =>
             !id.IsNull && id.IsValid && id.Database == database && !id.IsErased && id.ObjectClass.IsDerivedFrom(expected);

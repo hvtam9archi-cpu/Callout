@@ -23,6 +23,8 @@ Kết quả dùng `BlockReference` trực tiếp với XClip và một polyline 
 | --- | --- |
 | `CT` | Trích chi tiết, tạo polyline nối từ khung gốc đến khung chi tiết và hai đầu tròn liên kết. |
 | `CT1` | Trích chi tiết có bubble tại nguồn và tiêu đề chi tiết. |
+| `CT1LINK` | Gắn liên kết cho bộ CT1 có sẵn. Chọn bubble nguồn, polyline nối và chấm tròn theo thứ tự. |
+| `CT1UNLINK` | Tháo liên kết hình học CT1. Chọn bubble nguồn, đường nối hoặc chấm tròn. |
 | `CT2` | Chọn block khung bản vẽ và các attribute dùng cho số tờ, tỷ lệ. |
 | `CTS` | Xem danh sách liên kết giữa block nguồn và chi tiết `CT1`, chọn mục để zoom đến đối tượng. |
 | `CTFIXCROP` | Bổ sung tham chiếu cho spatial filter hiện có để hỗ trợ copy crop sang DWG khác. |
@@ -38,6 +40,7 @@ Ribbon **TH Tools → Detail Callout** cung cấp các nút CT, CT1, CTS và CT2
    - `↑`, `W` hoặc `+`: tăng tỷ lệ thêm 1.
    - `↓`, `S` hoặc `-`: giảm tỷ lệ bớt 1, tối thiểu 1.
    - `Esc`: hủy thao tác.
+   - Preview di chuyển và phóng theo vùng trích vừa chọn, kể cả khi block nguồn đã có XClip khác.
 5. Chọn vị trí đặt. Nếu không tìm được tỷ lệ từ block khung, nhập dimscale khi được hỏi.
 
 Plugin tạo bản sao instance của block bằng `DeepCloneObjects`, gắn XClip, thêm polyline viền và dimension từ hình học trong vùng trích. `CT1` thêm bubble số chi tiết và số tờ; liên kết được lưu cùng DWG bằng Xrecord.
@@ -58,21 +61,25 @@ Thiết lập `CT2` hiện được lưu trong bộ nhớ của phiên AutoCAD; 
 
 Bubble được bố trí sau khi có dimension và tiêu đề. Plugin thử các vị trí xung quanh khung nguồn, tránh phạm vi hình học, chữ, attribute và bubble hiện có trong cùng không gian bản vẽ, gồm đối tượng trong block lồng. Phạm vi kiểm tra có khoảng hở và có thể bảo thủ đối với hình nghiêng hoặc hình cong. Nếu vùng xung quanh quá chật, bubble được đưa ra ngoài phạm vi đang có đối tượng.
 
-Đường nối được tính từ vị trí cuối: một đầu trên khung nguồn, đầu kia trên vòng ngoài bubble, giữ đúng cao độ khung. Chữ trong bubble được căn lại và chuyển cùng block. Việc tìm chỗ trống áp dụng lúc tạo CT1; không tự bố trí lại khi người dùng di chuyển các đối tượng về sau. Đường nối có thể cắt qua hình học khác trên đường đi.
+Khi tạo, đường nối đặt một đầu trên khung nguồn và đầu còn lại trên vòng ngoài bubble. Sau khi `MOVE` bubble nguồn hoặc khi CT2 đổi tỷ lệ, đầu nối bám vào vòng ngoài theo hướng từ đỉnh áp chót, còn điểm neo và các đỉnh giữa giữ nguyên. Kéo riêng chấm tròn để đổi điểm neo hoặc kéo grip đầu đường nối để chấm đi theo. Nếu kéo cả đường nối và chấm trong cùng một lệnh, đường nối làm mốc. Chấm CT1 đã xóa vẫn giữ trạng thái xóa.
+
+Có thể thêm, bớt hoặc kéo các đỉnh giữa bằng grip hoặc `PEDIT`. Watcher chỉ chỉnh các đầu của polyline đồng phẳng với bubble, sau khi lệnh kết thúc. Vị trí bubble do người dùng đặt được giữ nguyên; tìm chỗ trống tự động chỉ chạy khi tạo CT1. Đường nối có thể cắt qua hình học khác trên đường đi.
+
+Với CT1 từ phiên bản cũ, chạy `CT1LINK` rồi chọn đúng bubble nguồn, đường nối hở và chấm tròn. Polyline phải theo hướng từ chấm đến bubble. Dùng `REVERSE` trước khi gắn nếu chiều ngược lại. Bubble liên kết cần có vòng tròn tâm trùng điểm chèn. Để tự do chỉnh cả đầu phía bubble, chạy `CT1UNLINK`. Lệnh giữ hình học và liên kết số tờ với tiêu đề, rồi cho phép dùng `CT1LINK` để gắn lại.
 
 ## Chuyển DWG sang máy không cài Callout
 
 Hình học được lưu bằng đối tượng AutoCAD chuẩn: block, XClip (`SpatialFilter`), polyline, attribute, chữ và dimension. Metadata liên kết là Xrecord trong DWG; không có custom entity, proxy do Callout tạo hoặc field cần bộ xử lý của plugin. Máy nhận không cần `Callout.dll` để mở, sửa bằng lệnh AutoCAD, lưu lại và copy toàn bộ chi tiết.
 
-Khi không nạp plugin, số tờ và vị trí đầu tròn giữ trạng thái đã lưu. Tự cập nhật số tờ/tỷ lệ theo khung và đầu tròn theo vertex cần Callout; có thể chỉnh các đối tượng bằng tay trên máy nhận. Các lệnh `CT`, `CT1`, `CTS`, `CT2`, `CTFIXCROP` chỉ có khi cài plugin.
+Khi không nạp plugin, số tờ, đường nối và chấm tròn giữ hình học đã lưu và vẫn chỉnh được bằng lệnh AutoCAD. Đồng bộ số tờ, tỷ lệ và đường nối cần Callout. Các lệnh bổ sung nêu trên có khi cài plugin.
 
-Khi copy sang DWG khác, chọn cả block chi tiết, viền, dimension, annotation, đường nối và hai đầu tròn. Các đầu tròn là đối tượng độc lập; copy riêng đường nối khi không có plugin không tự tạo đầu tròn mới.
+Khi copy sang DWG khác, chọn cả block chi tiết, viền, dimension và annotation. Chọn cả đường nối với hai chấm của CT, hoặc cả bubble nguồn, đường nối và chấm của CT1 để mang theo liên kết hình học. Copy riêng bubble CT1 tạo đối tượng độc lập với đường nối gốc.
 
 Liên kết đầu tròn mới dùng soft pointer để các đối tượng được clone đúng vào không gian bản vẽ đích. Bản mới vẫn đọc hard pointer của liên kết cũ và chuyển đổi khi đồng bộ trên layer không khóa. Với DWG cũ, mở bằng bản plugin mới rồi lưu trước khi bàn giao; mở khóa layer đường nối nếu cần chuyển đổi liên kết. Xref, ảnh và font của bản vẽ nguồn vẫn cần được mang theo bằng quy trình bàn giao bản vẽ thông thường.
 
-Bộ theo dõi quét liên kết đường nối và crop khi gắn vào bản vẽ, sau đó xử lý theo ID thay đổi. Khi CT2 đã cấu hình, watcher lập danh sách khung và liên kết CT1 theo bản vẽ. Chỉnh block hoặc attribute thường không quét lại layout. Khi có thay đổi liên quan, watcher cập nhật từ danh sách đã lập và chỉ ghi giá trị thực sự thay đổi trên layer có thể chỉnh sửa. Danh sách được lập lại khi đổi cấu hình, làm mới thủ công hoặc đóng trình chỉnh sửa định nghĩa block. Các thay đổi lặp lại trong cùng lệnh được gộp. Khi hàng đợi trống, Idle thoát ngay.
+Bộ theo dõi quét liên kết đường nối và crop khi gắn vào bản vẽ, sau đó xử lý theo ID thay đổi. Khi CT2 đã cấu hình, watcher lập chỉ mục từ khung tên đến các bubble CT1 theo từng vai trò. Sửa ký hiệu hoặc tỷ lệ một khung chỉ xét các liên kết thuộc khung đó. Ký hiệu lấy từ khung đích, tỷ lệ mỗi bubble lấy từ khung chứa nó. Khi khung đổi vị trí hoặc kích thước, watcher xét lại điểm chèn quanh khung để cập nhật chỉ mục. Chỉ mục được lập lại khi đổi cấu hình, làm mới thủ công hoặc đóng trình chỉnh sửa định nghĩa block. Các thay đổi lặp lại trong cùng lệnh được gộp. Khi hàng đợi trống, Idle thoát ngay.
 
-Watcher kiểm tra cả trạng thái xóa của đối tượng và chuỗi owner trước khi mở ID. Dictionary/Xrecord/filter có owner đã xóa được bỏ qua, tránh `eWasErased` khi `QSAVE` hoặc đồng bộ sau chỉnh sửa. Tham chiếu lỗi không chặn các đường nối/crop còn hợp lệ; metadata và XClip bị xóa chủ động không bị khôi phục. Đầu tròn bị xóa riêng vẫn được tạo lại khi đường nối còn liên kết hợp lệ.
+Watcher kiểm tra cả trạng thái xóa của đối tượng và chuỗi owner trước khi mở ID. Dictionary/Xrecord/filter có owner đã xóa được bỏ qua, tránh `eWasErased` khi `QSAVE` hoặc đồng bộ sau chỉnh sửa. Tham chiếu lỗi không chặn các đường nối/crop còn hợp lệ; metadata và XClip bị xóa chủ động không bị khôi phục. Với CT, chấm bị xóa riêng được tạo lại khi đồng bộ đường nối còn liên kết hợp lệ.
 
 ## Chỉnh polyline nối bằng tay
 
@@ -80,6 +87,7 @@ Watcher kiểm tra cả trạng thái xóa của đối tượng và chuỗi own
 
 - Chọn đường nối, kéo grip hoặc sửa vertex bằng các công cụ AutoCAD thông thường.
 - Khi hoàn tất thao tác, hai đầu tròn tự về đúng vertex đầu và cuối.
+- Kéo riêng một chấm bằng `MOVE` để chỉnh đúng đầu tương ứng. Khi di chuyển cùng đường nối, đường nối làm mốc.
 - Có thể thêm hoặc chỉnh vertex giữa; plugin giữ nguyên hình dạng đường bạn đã chỉnh.
 - Copy đường nối tạo liên kết riêng cho bản copy, tránh di chuyển nhầm đầu tròn của bản gốc.
 - Liên kết được lưu cùng DWG. Tính năng tự cập nhật đầu tròn cần plugin được nạp trong phiên AutoCAD đang chỉnh sửa.
@@ -182,9 +190,11 @@ Các ca kiểm thử native bao gồm:
 - Loại khung/annotation/layer ẩn khỏi dim, kiểm tra entity native DRA/DDI/DAL, chân dim trên hình học, bán kính gần nhau, tỷ lệ/mirror, bulge, ellipse quay/scale không đều và đối tượng bị cắt.
 - Đặt tám bubble liên tiếp với vật cản lồng trong block và số tờ trống/có chữ; kiểm tra khoảng cách, attribute, cao độ và hai đầu đường nối. File `annotation-bubble-layout.dwg` được lưu trong thư mục kết quả kiểm thử.
 - Sửa vertex đầu/cuối, thêm vertex giữa và cập nhật hai đầu tròn.
+- Chỉnh bubble và điểm neo CT1, giữ đỉnh giữa, bám vòng ngoài sau khi CT2 đổi tỷ lệ, chạy `CT1UNLINK` / `CT1LINK`, kiểm tra COPY, WBLOCK, lưu/mở và Undo/Redo. COPY riêng một chấm hoặc bubble không tác động lên bản gốc.
 - Đồng bộ khi block/owner, dictionary, Xrecord hoặc đầu tròn đã xóa; kiểm tra đối tượng con bị xóa theo owner, không phục hồi crop đã xóa và vẫn cập nhật các liên kết còn tốt.
 - `SAVEAS` và ba lần `QSAVE` thật trên DWG tạm có dictionary đường nối đã xóa; kiểm tra không còn báo `eWasErased`, liên kết tốt vẫn cập nhật và dữ liệu đã xóa không được phục hồi.
 - Với 25.000 block và 25.000 polyline thường, sửa khung CT2 vẫn cập nhật số tờ và tỷ lệ CT1, Undo/Redo và QSAVE giữ đúng kết quả. Sửa block và attribute thường trùng tên tag không kích hoạt cập nhật bubble.
+- Với 256 khung, 8.192 cặp CT1 và 50.000 đối tượng thường, đo 9 lần sửa ký hiệu và tỷ lệ một khung sau khi lập chỉ mục. Ca kiểm thử xác nhận chỉ 64 cặp liên quan được cập nhật đúng vai trò, bổ sung kiểm tra chuyển bubble, khung chồng nhau và Undo/Redo.
 - Kiểm tra CT giữ `DIMBLK` của bản vẽ và lệnh `CTFIXCROP` chạy được trên fixture XClip.
 - Copy riêng đường nối, copy cả bộ đối tượng và WBLOCK sang database khác.
 - Lưu/mở liên kết đầu tròn, callback cập nhật sau lệnh và Undo/Redo.
@@ -202,6 +212,7 @@ Các ca mới về XClip, lệnh CT/CT1, Undo/Redo và phiên không nạp Callo
 | `CalloutCoreLogic.cs` | Điều phối trích chi tiết, transaction, XClip và dimension. |
 | `CalloutDimensionService.cs` | Chọn đặc trưng hình học và tạo dimension native theo loại. |
 | `CalloutBubblePlacement.cs` | Tìm vị trí bubble nguồn CT1 và tạo đường nối đúng hai đầu. |
+| `CalloutBubbleLeaderLinks.cs` | Lưu quan hệ bubble, đường nối và chấm CT1 và đồng bộ các đầu nối sau chỉnh sửa. |
 | `CalloutJig.cs` | Preview bằng `DrawJig`/`PushClipBoundary` và xử lý phím tỷ lệ. |
 | `CalloutClipPolygon.cs` | Validation polygon, kiểm tra điểm và giao cắt hình học thuần. |
 | `CalloutLeaderRouter.cs` | Chọn đường nối vuông góc giữa hai đường bao. |

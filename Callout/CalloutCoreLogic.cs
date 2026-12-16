@@ -564,13 +564,12 @@ namespace Callout.Logic
 
             try
             {
-                previewBlock = sourceBlock.Clone() as BlockReference;
+                // The final XCLIP replaces a previous clip on the selected reference.
+                // Share the evaluated definition but start the preview with a fresh reference.
+                previewBlock = new BlockReference(sourceBlock.Position, sourceBlock.BlockTableRecord);
+                previewBlock.SetPropertiesFrom(sourceBlock);
+                previewBlock.BlockTransform = sourceBlock.BlockTransform;
                 previewBoundary = CreateBoundaryPolyline(boundaryCurve, Matrix3d.Identity, boundaryCurve.LayerId);
-                if (previewBlock == null || previewBoundary == null)
-                {
-                    throw new InvalidOperationException("Không thể tạo dữ liệu xem trước cho chi tiết trích.");
-                }
-
                 foreach (ObjectId attributeId in sourceBlock.AttributeCollection)
                 {
                     if (attributeId.IsNull || attributeId.IsErased) continue;

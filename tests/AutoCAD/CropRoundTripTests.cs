@@ -40,6 +40,7 @@ namespace Callout.NativeTests
                 RunSameDrawingCopyCase(output);
                 RunReplacedFilterCase(output);
                 ErasedReferenceTests.Run(output);
+                JigPreviewTests.Run(output);
                 AnnotationTests.Run(output);
                 LeaderLinkTests.RunSideDatabaseTests(output);
                 PortableDrawingFixture.Create(output);

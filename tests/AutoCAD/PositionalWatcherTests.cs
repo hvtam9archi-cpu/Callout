@@ -25,9 +25,11 @@ namespace Callout.NativeTests
         private const string UnnotifiedSheet = "UNNOTIFIED-TEST";
         private static readonly MethodInfo SaveMapping = typeof(CalloutCoreLogic).Assembly
             .GetType("Callout.Logic.CalloutMappingRepository", true).GetMethod("Save");
+        private static readonly MethodInfo AttachBubbleLeader = typeof(CalloutCoreLogic).Assembly
+            .GetType("Callout.Logic.CalloutBubbleLeaderLinks", true).GetMethod("Attach");
         private static readonly FieldInfo Updating = typeof(CalloutWatcher)
             .GetField("_isUpdating", BindingFlags.Static | BindingFlags.NonPublic);
-        private static ObjectId _targetFrame, _sourceBubble, _titleBubble, _ordinaryBlock;
+        private static ObjectId _targetFrame, _sourceFrame, _sourceBubble, _sourceLeader, _titleBubble, _ordinaryBlock;
         private static Stopwatch _unrelatedTimer;
         private static double _unrelatedMilliseconds;
         private static string _previousTitle, _previousSheetTag, _previousScaleTag;
@@ -56,6 +58,7 @@ namespace Callout.NativeTests
                 var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
                 var sourceFrame = CreateReference(transaction, space, frame.ObjectId, new Point3d(1000, 1000, 0));
                 SetFrameAttributes(transaction, sourceFrame, "A-01", "1:10");
+                _sourceFrame = sourceFrame.ObjectId;
                 var targetFrame = CreateReference(transaction, space, frame.ObjectId, new Point3d(1200, 1000, 0));
                 SetFrameAttributes(transaction, targetFrame, InitialSheet, "1:50");
                 _targetFrame = targetFrame.ObjectId;
@@ -68,6 +71,16 @@ namespace Callout.NativeTests
                 _sourceBubble = sourceBubble.ObjectId;
                 _titleBubble = titleBubble.ObjectId;
                 SaveMapping.Invoke(null, new object[] { transaction, titleBubble, source.ObjectId, sourceBubble.ObjectId });
+                using (var leader = new Polyline(2))
+                using (var dot = (Polyline)CalloutHelpers.CreateLeaderDot(new Point3d(940, 1040, 0), 2, database))
+                {
+                    leader.AddVertexAt(0, new Point2d(940, 1040), 0, 0, 0);
+                    leader.AddVertexAt(1, new Point2d(1034, 1040), 0, 0, 0);
+                    Append(transaction, space, leader);
+                    Append(transaction, space, dot);
+                    _sourceLeader = leader.ObjectId;
+                    AttachBubbleLeader.Invoke(null, new object[] { transaction, sourceBubble, leader, dot });
+                }
 
                 var ordinaryBlock = CreateReference(transaction, space, ordinary.ObjectId, new Point3d(2000, 2000, 0));
                 CalloutHelpers.ApplyDictionaryAttributes(transaction, ordinaryBlock,
@@ -94,7 +107,7 @@ namespace Callout.NativeTests
         });
 
         [CommandMethod("CTPOSCHECKINITIAL", CommandFlags.NoUndoMarker)]
-        public void CheckInitial() => Guard(() => AssertBubbles(ActiveDatabase, _sourceBubble, _titleBubble, InitialSheet, 50));
+        public void CheckInitial() => Guard(() => AssertBubbles(ActiveDatabase, _sourceBubble, _titleBubble, _sourceLeader, InitialSheet, 10, 50));
 
         [CommandMethod("CTPOSFRAMEEDIT")]
         public void EditFrame() => Guard(() =>
@@ -104,12 +117,14 @@ namespace Callout.NativeTests
                 var frame = (BlockReference)transaction.GetObject(_targetFrame, OpenMode.ForRead);
                 SetText(transaction, frame, FrameSheetTag, EditedSheet);
                 SetText(transaction, frame, FrameScaleTag, "1:25");
+                var sourceFrame = (BlockReference)transaction.GetObject(_sourceFrame, OpenMode.ForRead);
+                SetText(transaction, sourceFrame, FrameScaleTag, "1:8");
                 transaction.Commit();
             }
         });
 
         [CommandMethod("CTPOSCHECKEDIT", CommandFlags.NoUndoMarker)]
-        public void CheckEdit() => Guard(() => AssertBubbles(ActiveDatabase, _sourceBubble, _titleBubble, EditedSheet, 25));
+        public void CheckEdit() => Guard(() => AssertBubbles(ActiveDatabase, _sourceBubble, _titleBubble, _sourceLeader, EditedSheet, 8, 25));
 
         [CommandMethod("CTPOSCHECKSAVED", CommandFlags.NoUndoMarker)]
         public void CheckSaved() => Guard(() =>
@@ -121,7 +136,8 @@ namespace Callout.NativeTests
                 saved.CloseInput(true);
                 ObjectId source = saved.GetObjectId(false, _sourceBubble.Handle, 0);
                 ObjectId title = saved.GetObjectId(false, _titleBubble.Handle, 0);
-                AssertBubbles(saved, source, title, EditedSheet, 25);
+                ObjectId leader = saved.GetObjectId(false, _sourceLeader.Handle, 0);
+                AssertBubbles(saved, source, title, leader, EditedSheet, 8, 25);
             }
         });
 
@@ -187,7 +203,8 @@ namespace Callout.NativeTests
         private static Database ActiveDatabase => Application.DocumentManager.MdiActiveDocument.Database;
         private static string ResultPath => Path.Combine(Environment.GetEnvironmentVariable("CALLOUT_TEST_OUTPUT"), "positional-watcher.txt");
 
-        private static void AssertBubbles(Database database, ObjectId sourceId, ObjectId titleId, string sheet, double targetScale)
+        private static void AssertBubbles(Database database, ObjectId sourceId, ObjectId titleId, ObjectId leaderId,
+            string sheet, double sourceScale, double targetScale)
         {
             using (Transaction transaction = database.TransactionManager.StartTransaction())
             {
@@ -195,8 +212,11 @@ namespace Callout.NativeTests
                 var title = (BlockReference)transaction.GetObject(titleId, OpenMode.ForRead);
                 Check(CalloutHelpers.GetAttributeValue(transaction, source, "SHEETNUMBER") == sheet &&
                     CalloutHelpers.GetAttributeValue(transaction, title, "SHEETNUMBER") == sheet, "Both bubbles must use the target sheet " + sheet + ".");
-                Check(Math.Abs(source.ScaleFactors.X - 10) < 1e-6 && Math.Abs(title.ScaleFactors.X - targetScale) < 1e-6,
+                Check(Math.Abs(source.ScaleFactors.X - sourceScale) < 1e-6 && Math.Abs(title.ScaleFactors.X - targetScale) < 1e-6,
                     "Source and title bubble scale must follow their own frame.");
+                var leader = (Polyline)transaction.GetObject(leaderId, OpenMode.ForRead);
+                Check(leader.EndPoint.DistanceTo(new Point3d(source.Position.X - 6 * sourceScale, source.Position.Y, 0)) < 1e-6,
+                    "CT2 updated the bubble scale without fitting the source leader to its rim.");
             }
         }
 
