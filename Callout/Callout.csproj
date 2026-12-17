@@ -23,6 +23,7 @@
   <!-- Framework References -->
   <ItemGroup>
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime.Serialization" />
   </ItemGroup>
 
   <!-- Auto-deploy to ApplicationPlugins Bundle sau mỗi lần Build -->

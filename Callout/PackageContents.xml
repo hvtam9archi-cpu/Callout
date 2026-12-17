@@ -14,6 +14,10 @@
         <Command Local="CT2" Global="CT2" />
         <Command Local="CTS" Global="CTS" />
         <Command Local="CTFIXCROP" Global="CTFIXCROP" />
+        <Command Local="CROPVIEW" Global="CROPVIEW" />
+        <Command Local="CROPVIEWEDIT" Global="CROPVIEWEDIT" />
+        <Command Local="CROPVIEWREFRESH" Global="CROPVIEWREFRESH" />
+        <Command Local="CROPVIEWSETUP" Global="CROPVIEWSETUP" />
       </Commands>
     </ComponentEntry>
   </Components>

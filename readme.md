@@ -1,8 +1,8 @@
 # Callout — AutoCAD Detail Extraction
 
-Plugin AutoCAD viết bằng C# để trích chi tiết từ block, phóng tỷ lệ, tạo XClip, đường viền, đường nối và kích thước tự động.
+Plugin AutoCAD viết bằng C# để trích chi tiết từ block và tạo Crop View cập nhật được từ mặt bằng 2D trong Model.
 
-Kết quả dùng `BlockReference` trực tiếp với XClip và một polyline viền riêng. Plugin không tạo block trung gian có tên `CT_DETAIL_*`.
+`CT` và `CT1` dùng `BlockReference` trực tiếp với XClip và một polyline viền riêng. `CROPVIEW` tạo block riêng, chỉ áp dụng XClip cho nhóm hình học bên trong.
 
 ## Yêu cầu
 
@@ -12,7 +12,7 @@ Kết quả dùng `BlockReference` trực tiếp với XClip và một polyline 
 | Target framework | .NET Framework 4.8 (`net48`) |
 | Ngôn ngữ / giao diện | C# 7.3 / WPF |
 | CAD series trong manifest | `R24.0` đến `R24.3` |
-| Host đã chạy kiểm thử | AutoCAD Core Console 2021 |
+| Host đã chạy kiểm thử | AutoCAD Core Console 2021 và 2023. Crop View đã thử trên 2023. |
 | Reference API | Các package `AutoCAD.NET`, `AutoCAD.NET.Core`, `AutoCAD.NET.Model` phiên bản `23.1.0` |
 
 Để build, cần .NET SDK/MSBuild hỗ trợ WPF và reference assemblies của .NET Framework 4.8. Các package Autodesk được restore qua NuGet; runtime DLL của AutoCAD không được đóng gói vào bundle.
@@ -28,8 +28,46 @@ Kết quả dùng `BlockReference` trực tiếp với XClip và một polyline 
 | `CT2` | Chọn block khung bản vẽ và các attribute dùng cho số tờ, tỷ lệ. |
 | `CTS` | Xem danh sách liên kết giữa block nguồn và chi tiết `CT1`, chọn mục để zoom đến đối tượng. |
 | `CTFIXCROP` | Bổ sung tham chiếu cho spatial filter hiện có để hỗ trợ copy crop sang DWG khác. |
+| `CROPVIEWSETUP` | Chọn các đối tượng mẫu để nhận diện layer, tên block và tag mã trục. Lưu bộ lọc trong DWG. |
+| `CROPVIEW` | Chọn vùng chữ nhật, đặt tỷ lệ, xem trước và đặt view trong Model. |
+| `CROPVIEWEDIT` | Chỉnh một view hoặc tạo bản sao độc lập. |
+| `CROPVIEWREFRESH` | Quét lại vùng nguồn và cập nhật một hoặc nhiều view đã chọn. |
 
-Ribbon **TH Tools → Detail Callout** cung cấp các nút CT, CT1, CTS và CT2.
+Ribbon **TH Tools → Detail Callout** cung cấp các nút CT, CT1, CTS, CT2, Crop View, Edit View, Refresh và Setup.
+
+## Crop View trong Model
+
+### Tạo view đầu tiên
+
+1. Vào thẻ **Model**. Dùng mặt bằng 2D vẽ theo mm, các cạnh khung song song X/Y của WCS. Chạy `CROPVIEWSETUP` → `Samples` nếu bản vẽ dùng tên layer hoặc tên block riêng.
+2. Lần lượt chọn mẫu nét tường, hatch tường, block cột, chữ, đường trục và block ký hiệu trục. Mỗi nhóm có thể chọn nhiều mẫu. Enter khi chưa chọn sẽ giữ danh sách hiện có. Dùng `Pattern` nếu muốn lọc thêm theo mẫu hatch trên các layer đã chọn. Tách layer trục khỏi nét tường và dùng hai tên block khác nhau cho cột và ký hiệu.
+3. Nhập tag chứa mã trục. Dùng `*` nếu mỗi ký hiệu chỉ có một Attribute có nội dung. Khe mặc định từ mép crop đến vành là 3 mm trên giấy. Plugin lấy tâm và bán kính từ Circle lớn nhất hiện trong định nghĩa block. Nếu thiếu Circle, điểm chèn và đường kính dự phòng 8 mm giấy được dùng để tính vị trí.
+4. Gọi `CROPVIEW`, chỉ hai góc đối diện trên nguồn, xác nhận mẫu số nguồn và đích. Nếu đã cấu hình `CT2`, tỷ lệ tại tâm vùng nguồn được đề xuất tự động. Chọn `Frame` ở bước nhập tỷ lệ đích rồi chỉ một điểm trong khung đích để đọc tỷ lệ từ khung đó. Mặc định khi nhập tay là 100 và 50.
+5. Kiểm tra số lượng từng nhóm, mã trục và các cảnh báo trên dòng lệnh. Dùng `Filters` để sửa mẫu, `Grid` để chỉnh đầu trục, `Scale` để đổi tỷ lệ hoặc `Scope` để giới hạn mặt bằng tìm trục. Chọn `Place` hoặc Enter để kéo xem trước. Điểm đặt ứng với góc dưới trái khung. Esc hủy các thay đổi tạm.
+6. Sau khi sửa mặt bằng, chạy `CROPVIEWREFRESH` và chọn các view cần làm mới. Mỗi view được dựng lại từ nguồn trước khi thay kết quả cũ. Nếu không tìm được đối tượng phù hợp hoặc dựng thất bại, view cũ được giữ lại.
+
+### Sửa một view
+
+| Tùy chọn của `CROPVIEWEDIT` | Thao tác |
+| --- | --- |
+| `Region`, `Scale` | Chỉ lại hai góc trên nguồn hoặc nhập lại tỷ lệ. Giữ vị trí đặt. |
+| `Grid` | `All` đặt chế độ chung và xóa các chỉnh riêng. `Single` chọn một trục nguồn, có thể ghép lại bằng `Pick` và dời riêng từng đầu theo mm giấy. `Gap` chỉnh khe. `Reset` đưa cách đặt đầu về theo nguồn. |
+| `Scope` | `Window` khoanh cả hai đầu đường trục và tâm ký hiệu của mặt bằng đang xét. `All` tìm trong toàn Model. |
+| `Boundary` | Bật/tắt viền phụ trên layer không in `TH-CROPVIEW-NOPLOT`. Plugin giữ nguyên biến `XCLIPFRAME` của DWG. |
+| `Hide`, `Show` | Chọn đối tượng **trên nguồn** để ẩn riêng trong view hoặc bỏ ẩn tất cả. |
+| `Offset` | Chọn TEXT/MTEXT nguồn, nhập độ dời X và Y theo mm giấy. Nhập hai số 0 để về vị trí gốc. |
+| `Filters` | Áp dụng bộ lọc hiện đã lưu bằng `CROPVIEWSETUP` cho view đang chọn. |
+| `Duplicate`, `Refresh` | Tạo bản độc lập tại vị trí mới hoặc cập nhật view đang chọn. |
+
+`Grid` hỗ trợ `Source` theo các đầu có nhãn gốc, `Start` hoặc `End` theo chiều vẽ, `Both` cho hai đầu và `None` để chỉ giữ đường tim. Nếu thiếu ký hiệu hoặc có mã mâu thuẫn, xem cảnh báo và dùng `Grid → Single → Pick` để chỉ lại block nguồn. Khi đã ghép bằng tay, chọn `Start`, `End` hoặc `Both` để quyết định vị trí.
+
+### Tỷ lệ, liên kết và giới hạn
+
+- Tường, hatch và block cột giữ kích thước thật. XClip chỉ giới hạn hiển thị. Hình học bên ngoài khung có thể vẫn còn trong block, cần lưu ý nếu đo bóc khối lượng. Nét tường nhận LINE, ARC, CIRCLE và LWPOLYLINE. Cột và ký hiệu dùng tên hiệu lực của block động.
+- TEXT và MTEXT được lọc theo điểm neo, kể cả điểm trên biên. Hệ số đổi cỡ bằng mẫu số đích chia mẫu số nguồn. Chẳng hạn, từ 1:100 sang 1:50, tường 4.000 × 200 vẫn giữ nguyên, chữ 250 còn 125, đầu trục 800 còn 400 và tâm cách biên 350 khi trục vuông góc, khe 3 mm giấy. Cảnh báo chồng chữ dựa trên khung bao, có thể báo dư với chữ xiên. Kiểm tra riêng các bản sao tĩnh Annotative.
+- Trục nhận LINE hoặc LWPOLYLINE thẳng hai đỉnh trên mặt phẳng XY. Đường trùng biên, chạm góc hoặc chỉ giao khi kéo dài được bỏ qua. Ghép theo tim, đầu mút và mã trước khi cắt. Chưa tự nối nhiều đoạn, xử lý trục cong, cắt đa giác, nguồn Xref hoặc bóc tách cả mặt bằng lồng trong block.
+- Mỗi INSERT có Xrecord riêng, lưu định danh DWG, vùng nguồn cố định, bộ lọc, tỷ lệ, ghép đầu trục và chỉnh sửa theo handle. `MOVE` chỉ dời view. `COPY` có thể dùng chung định nghĩa ban đầu và sẽ tách khi cập nhật. Xóa view giữ nguyên nguồn. Nếu di chuyển cả mặt bằng gốc, dùng `Region` để chỉ lại vùng. Giữ hệ số chèn 1 và dùng `Scale` trong `CROPVIEWEDIT` để đổi tỷ lệ trình bày.
+- Làm mới theo lệnh trong cùng DWG. Chỉnh trực tiếp nội dung block kết quả có thể bị ghi đè khi làm mới. Khối cột và ký hiệu vẫn dùng định nghĩa block gốc. Các nét trên layer tắt/đóng băng được bỏ qua khi quét.
 
 ## Sử dụng CT và CT1
 
@@ -180,6 +218,14 @@ pwsh -NoProfile -File .\tests\Test-CropRoundTrip.ps1 -CoreConsolePath $console -
 
 Script chạy Core Console ẩn với profile riêng, mở template ở chế độ chỉ đọc và tạo DWG kiểm thử trong `%TEMP%`. Đường dẫn log được in khi chạy. Các lệnh kiểm thử chỉ thuộc assembly `Callout.NativeTests`, không được đóng gói vào plugin production.
 
+Sau khi build Release và `Callout.NativeTests`, kiểm thử riêng Crop View trên AutoCAD 2023 bằng lệnh sau.
+
+```powershell
+pwsh -NoProfile -File .\tests\Test-CropView.ps1 -Plot
+```
+
+Script tạo mặt bằng thử với tường xuyên khung, hatch liên kết có lỗ, cột ngoài biên, chữ xoay, MTEXT và tám trục. Các kiểm tra bao gồm chọn mẫu, xem trước qua lệnh, Undo/Redo, đổi biên, đổi tỷ lệ nhiều lần, COPY, sửa nguồn, ghép trục mâu thuẫn, lưu và mở lại. Nếu có thư viện mẫu AutoCAD, script còn thử block động trong `Architectural - Metric.dwg`. Tùy chọn `-Plot` xuất `plot.pdf` để đối chiếu trực quan trong thư mục log.
+
 Các ca kiểm thử native bao gồm:
 
 - Giữ spatial filter sau khi lưu/mở DWG và clone qua hai database.
@@ -209,6 +255,7 @@ Các ca mới về XClip, lệnh CT/CT1, Undo/Redo và phiên không nạp Callo
 | File | Vai trò |
 | --- | --- |
 | `CalloutCommand.cs` | Đăng ký các lệnh AutoCAD. |
+| `CropViews/` | Lệnh, bộ lọc, Xrecord, ghép trục, dựng hình, xem trước và cập nhật Crop View. |
 | `CalloutCoreLogic.cs` | Điều phối trích chi tiết, transaction, XClip và dimension. |
 | `CalloutDimensionService.cs` | Chọn đặc trưng hình học và tạo dimension native theo loại. |
 | `CalloutBubblePlacement.cs` | Tìm vị trí bubble nguồn CT1 và tạo đường nối đúng hai đầu. |

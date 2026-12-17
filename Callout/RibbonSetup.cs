@@ -113,13 +113,20 @@ namespace Callout
 
                 RibbonPanelSource panelSource = new RibbonPanelSource { Title = "Detail Callout", Id = panelId };
 
-                // Xếp 4 button song song trong 1 RibbonRowPanel — Large = icon trên + tên dưới
                 RibbonRowPanel rowPanel = new RibbonRowPanel();
                 rowPanel.Items.Add(CreateButton("CT", "Detail Callout", "Detail Callout (CT)", RibbonItemSize.Large, "IconRibbon_DetailCallout_32px.ico"));
                 rowPanel.Items.Add(CreateButton("CT1", "Detail Callout\nBubble", "Callout Bubble (CT1)", RibbonItemSize.Large, "IconRibbon_CalloutBubble_32px.ico"));
                 rowPanel.Items.Add(CreateButton("CTS", "Manage\nCallout", "Manage (CTS)", RibbonItemSize.Large, "IconRibbon_CalloutManage_32px.ico"));
                 rowPanel.Items.Add(CreateButton("CT2", "Setting\nCallout", "Settings (CT2)", RibbonItemSize.Large, "IconRibbon_SettingsCallout_32px.ico"));
+                rowPanel.Items.Add(CreateButton("CROPVIEW", "Crop View", "Tạo Crop View trong Model (CROPVIEW)", RibbonItemSize.Large));
+                var viewTools = new RibbonRowPanel();
+                viewTools.Items.Add(CreateButton("CROPVIEWEDIT", "Edit View", "Chỉnh Crop View", RibbonItemSize.Standard, "IconRibbon_CalloutManage_32px.ico"));
+                viewTools.Items.Add(new RibbonRowBreak());
+                viewTools.Items.Add(CreateButton("CROPVIEWREFRESH", "Refresh", "Cập nhật Crop View từ nguồn", RibbonItemSize.Standard));
+                viewTools.Items.Add(new RibbonRowBreak());
+                viewTools.Items.Add(CreateButton("CROPVIEWSETUP", "Setup", "Chọn mẫu nhận diện Crop View", RibbonItemSize.Standard, "IconRibbon_SettingsCallout_32px.ico"));
                 panelSource.Items.Add(rowPanel);
+                panelSource.Items.Add(viewTools);
 
                 RibbonPanel panel = new RibbonPanel { Source = panelSource };
                 tab.Panels.Add(panel);
@@ -147,17 +154,18 @@ namespace Callout
 
         private RibbonButton CreateButton(string commandName, string text, string tooltip, RibbonItemSize size, string iconFileName = null)
         {
+            string iconLabel = commandName == "CROPVIEW" ? "CV" : commandName == "CROPVIEWREFRESH" ? "↻" : commandName;
             return new RibbonButton
             {
                 Text = text,
                 ShowText = true,
                 ShowImage = true,
-                Image = string.IsNullOrEmpty(iconFileName) ? GetIcon(commandName, 16) : LoadIcon(iconFileName, 16),
-                LargeImage = string.IsNullOrEmpty(iconFileName) ? GetIcon(commandName, 32) : LoadIcon(iconFileName, 32),
+                Image = string.IsNullOrEmpty(iconFileName) ? GetIcon(iconLabel, 16) : LoadIcon(iconFileName, 16),
+                LargeImage = string.IsNullOrEmpty(iconFileName) ? GetIcon(iconLabel, 32) : LoadIcon(iconFileName, 32),
                 CommandParameter = commandName,
                 CommandHandler = new RibbonCommandHandler(),
                 Size = size,
-                Orientation = System.Windows.Controls.Orientation.Vertical,
+                Orientation = size == RibbonItemSize.Large ? System.Windows.Controls.Orientation.Vertical : System.Windows.Controls.Orientation.Horizontal,
                 ToolTip = tooltip
             };
         }
